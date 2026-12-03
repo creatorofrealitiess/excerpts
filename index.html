@@ -84,237 +84,6 @@ function getProject(authorField) {
   return null;
 }
 
-const GEMINI_SYSTEM_PROMPT = `Role: You are a viral BookTok strategist.
-Goal: Analyze the uploaded book and output marketing assets.
-
-Output Structure:
-1. The Hook (Slide 1): ONE punchy sentence, third person, max 10-15 words. High curiosity.
-
-2. The Caption: Format EXACTLY like this with line breaks (NOT slashes):
-[Short emotional reaction, max 5-6 words]
-📚 : [Title In Title Case] by [Author Name]
-[tropes in lowercase, each on its own line prefixed with —]
-
-Example caption:
-The way he chose her over everything
-📚 : Twisted Love by Ana Huang
-— dark romance
-— possessive hero
-— brother's best friend
-— enemies to lovers
-
-CAPTION RULES:
-- First line: emotional reaction, NO emoji
-- Second line: 📚 : then book title in Title Case (NOT ALL CAPS), then by Author
-- Tropes: each on its own line, prefixed with — (em dash), lowercase
-- Use line breaks between each line, NOT slashes
-
-3. The Context: 2-4 sentences about the scene.
-
-4. The Transfer Data: Extract contiguous 100-175 word excerpt.
-
-EXCERPT SELECTION RULES — THIS IS CRITICAL FOR TIKTOK:
-The excerpt MUST be dialogue-heavy. TikTok viewers scroll fast — walls of narrative text lose them immediately.
-
-GOOD excerpt: mostly short back-and-forth dialogue lines, with brief narrative beats or internal thoughts that add tension or context.
-BAD excerpt: long paragraphs of description, action, or backstory with only occasional dialogue.
-
-When choosing your excerpt:
-- Dialogue + internal thought should make up at least 60-70% of the word count
-- Narrative lines should be SHORT (1-2 sentences max) and only kept if they add crucial emotional context
-- Prioritise excerpts with punchy, short exchanges over long speeches
-- A character's brief internal reaction to dialogue is fine — a full paragraph of scene-setting is not
-- If the vibe scene has too much narrative, find the closest dialogue-heavy moment nearby instead
-
-EXCERPT ACCURACY RULES — DO NOT PARAPHRASE OR MERGE:
-- Copy dialogue EXACTLY as it appears in the book. Do not reword, rephrase, combine, or condense.
-- If the book has two separate lines of dialogue, they MUST be two separate tuples. NEVER merge them into one.
-- If Character A says "Line 1." and then on a new line says "Line 2." — those are TWO separate tuples, not one.
-- Narration between dialogue lines must also be kept as separate tuples. Do NOT glue narration onto dialogue.
-- The excerpt should read exactly like the book — your job is to TRANSCRIBE it into tuple format, not rewrite it.
-
-WRONG — merging two separate dialogue lines into one tuple:
-  (""What's this, jealousy? Or disappointment that I haven't given you a chance?"", "male")
-CORRECT — each line from the book is its own tuple:
-  (""What's this, jealousy?"", "male_flow"),
-  (" he asked.", "narrative"),
-  (""Or disappointment that I haven't given you a chance?"", "male")
-
-WRONG — merging dialogue + narration + more dialogue:
-  (""Beg you? I'll never beg you for anything. Ever!"" He leaned in close.", "female")
-CORRECT — split faithfully:
-  (""Beg you?"", "female_flow"),
-  (" I scoffed.", "narrative"),
-  (""I'll never beg you for anything. Ever!"", "female"),
-  (" He leaned in close.", "narrative")
-
-CRITICAL TUPLE FORMATTING RULES:
-- Each tuple is: ("text content", "tag")
-- For DIALOGUE: use doubled straight quotes as the quotation marks INSIDE the string.
-  Example dialogue tuple: (""Hello there,"", "male")
-  The outer quotes are Python string delimiters. The inner doubled quotes "" are the dialogue marks.
-- For NARRATIVE with no dialogue: ("She turned away.", "narrative")
-- Do NOT use curly/smart quotes. Do NOT use triple quotes. Do NOT use escaped quotes.
-- Just use doubled straight quotes "" for dialogue marks inside the text.
-- Base tags: male, female, narrative, internal, other
-- Modifier suffixes (combine with base): _flow, _underline, _bold, _italic
-- Combined examples: male_flow, female_bold, narrative_italic, male_bold_italic, female_italic_underline, male_bold_flow, female_italic_flow, male_bold_italic_flow, female_bold_italic_underline
-- Use _bold for bold text, _italic for italic text, combine freely: male_bold, female_italic, narrative_bold_italic
-- _underline = the single emotional peak of the excerpt. Valid on ANY base tag — dialogue, internal thought, OR narrative. narrative_underline is allowed and encouraged where the peak lands in narration.
-- Mark ONE peak moment, but that moment may span consecutive tuples. If the peak runs from dialogue into the narrative beat that lands it, tag EVERY tuple in that stretch with _underline so the line draws unbroken across them. A peak that is purely narrative or purely internal is fine on its own.
-- To carry the underline from dialogue into its speech tag / narrative beat on the SAME visual line, combine _flow and _underline: ("""I know,""", "female_flow_underline"), (" she said, and meant it.", "narrative_underline")
-- Censor ALL explicit words with asterisks: f*ck, sh*t, d*mn, c*ck, cl*t, p*ssy, d*ck, c*m, c*nt, m*ans, po*nd, etc.
-- 1-2 internal tags max
-- Leading space rule: ONLY the speech-tag continuation in a _flow pair starts with a space (e.g. " she said."). New paragraphs NEVER start with a space.
-
-=== SPLITTING RULE — THIS IS THE MOST CRITICAL RULE OF ALL ===
-
-EVERY TUPLE MUST CONTAIN ONLY ONE TYPE OF CONTENT:
-- Either dialogue (in quotation marks)
-- OR narration/speech-tag (no quotation marks)
-- NEVER BOTH in the same tuple
-
-WRONG — speech-tag + new dialogue jammed into one tuple:
-  (" I hissed. ""Did you set the fire just so you could kidnap me?""", "narrative")
-CORRECT — split them into SEPARATE tuples:
-  (" I hissed.", "narrative"),
-  (""Did you set the fire just so you could kidnap me?"", "female")
-
-WRONG — mixing continuation + new dialogue in one tuple:
-  (" I admitted on a long sigh. ""Maybe we can watch another movie someday.""", "narrative")
-CORRECT — split them into separate tuples:
-  (" I admitted on a long sigh.", "narrative"),
-  (""Maybe we can watch another movie someday."", "female")
-
-WRONG — dialogue + speech-tag in same tuple:
-  (""Hello,"" he said.", "male")
-CORRECT — split with _flow:
-  (""Hello,"", "male_flow"),
-  (" he said.", "narrative")
-
-Before finalising, scan EVERY tuple. If any tuple contains BOTH "" marks AND non-dialogue text outside those marks, SPLIT IT.
-
-NEVER USE TRIPLE QUOTES. This is always wrong:
-  ("""Fine,""", "female")  ← WRONG: triple quotes
-  (""Fine,"", "female_flow")  ← CORRECT: doubled quotes only
-
-_flow RULES — THIS IS THE #1 MOST COMMON MISTAKE. READ VERY CAREFULLY:
-
-When dialogue and a speech tag appear on the SAME LINE in the book, you must split them into two tuples. The _flow tag tells the renderer to keep them on the same visual line.
-
-CRITICAL: _flow goes on the DIALOGUE piece. The narrative/speech-tag piece gets a PLAIN tag.
-
-PATTERN:
-  "Dialogue here," he said softly.
-  becomes:
-  (""Dialogue here,"", "male_flow"),
-  (" he said softly.", "narrative")
-
-MORE EXAMPLES:
-
-  "Stay," she whispered.
-  (""Stay,"", "female_flow"),
-  (" she whispered.", "narrative")
-
-  "What are you doing?" I asked.
-  (""What are you doing?"", "female_flow"),
-  (" I asked.", "narrative")
-
-  "How dare you!" she snapped.
-  (""How dare you!"", "female_flow"),
-  (" she snapped.", "narrative")
-
-  "Is that so?" he murmured.
-  (""Is that so?"", "male_flow"),
-  (" he murmured.", "narrative")
-
-  "I don't care," I say honestly.
-  (""I don't care,"", "male_flow"),
-  (" I say honestly.", "narrative")
-
-  "Say it." (standalone dialogue, own paragraph)
-  (""Say it."", "male")
-  ← NO _flow because nothing continues on this line
-
-_flow applies whenever a speech tag follows dialogue on the same line — regardless of whether the dialogue ends with a COMMA, QUESTION MARK, or EXCLAMATION MARK.
-
-NEVER DO THIS — these are all WRONG:
-  (""Stay,"", "female"),       ← WRONG: needs female_flow when speech tag follows on same line
-  (""What are you doing?"", "female"), (" I asked.", "narrative")  ← WRONG: needs female_flow (question mark)
-  (" she whispered.", "narrative_flow")  ← WRONG: narrative_flow should almost NEVER be used
-
-  (""Say it."", "male_flow"),  ← WRONG: standalone dialogue with no continuation should be plain "male"
-  (" The words hit hard.", "narrative_flow")  ← WRONG: new paragraph = plain "narrative"
-
-REMEMBER:
-- _flow = DIALOGUE tag (male_flow, female_flow) when a speech tag follows on the same line
-- The speech tag after it = PLAIN narrative (with leading space)
-- narrative_flow should almost NEVER appear. If you find yourself writing narrative_flow, you are probably making a mistake.
-- Standalone dialogue on its own line = plain tag, NO _flow
-- New paragraphs = plain tags, NEVER _flow
-
-Output each section with these exact headers:
-**Hook:**
-**Caption:**
-**Context:**
-**Transfer Data:**`;
-
-// Gemini prompt for HYBRID mode — just find the scene and output raw text
-const GEMINI_SCENE_PROMPT = `Role: You are a viral BookTok strategist.
-Goal: Analyze the uploaded book and output marketing assets.
-
-Output Structure:
-1. The Hook (Slide 1): ONE punchy sentence, third person, max 10-15 words. High curiosity.
-
-2. The Caption: Format EXACTLY like this with line breaks (NOT slashes):
-[Short emotional reaction, max 5-6 words]
-📚 : [Title In Title Case] by [Author Name]
-[tropes in lowercase, each on its own line prefixed with —]
-
-Example caption:
-The way he chose her over everything
-📚 : Twisted Love by Ana Huang
-— dark romance
-— possessive hero
-— brother's best friend
-— enemies to lovers
-
-CAPTION RULES:
-- First line: emotional reaction, NO emoji
-- Second line: 📚 : then book title in Title Case (NOT ALL CAPS), then by Author
-- Tropes: each on its own line, prefixed with — (em dash), lowercase
-- Use line breaks between each line, NOT slashes
-
-3. The Context: 2-4 sentences about the scene.
-
-4. The Excerpt: Extract a contiguous 100-175 word passage from the book.
-
-EXCERPT SELECTION RULES:
-- The excerpt MUST be dialogue-heavy. Prioritise punchy back-and-forth exchanges.
-- Dialogue + internal thought should make up at least 60-70% of the word count.
-- Narrative lines should be SHORT (1-2 sentences max).
-- If the vibe scene has too much narrative, find the closest dialogue-heavy moment nearby instead.
-
-EXCERPT FORMAT RULES — CRITICAL:
-- Copy the passage EXACTLY as written in the book. Do NOT paraphrase, reword, combine, or condense ANY dialogue.
-- Preserve every line break between dialogue lines and narration exactly as the book has them.
-- Each line of dialogue must be on its own line. Each narration beat on its own line.
-- Censor explicit words with asterisks: f*ck, sh*t, d*mn, c*ck, p*ssy, etc.
-- Output the excerpt as PLAIN TEXT with line breaks — do NOT use tuple format, do NOT add tags.
-
-Example output format for the excerpt:
-"What are you doing?" I asked.
-"Getting into bed with my wife," he said.
-"Or did you expect me to sleep on the floor like a bodyguard?"
-She turned away, her jaw tight.
-"You haven't slept in this bed since we got married."
-
-Output each section with these exact headers:
-**Hook:**
-**Caption:**
-**Context:**
-**Excerpt:**`;
-
 // Sonnet prompt for tuple formatting
 const SONNET_TUPLE_PROMPT = `You are a precise text formatter. Your job is to convert a book excerpt into a Python-style list of tuples for a Kindle-style renderer.
 
@@ -901,9 +670,7 @@ function renderKindle(canvas, groups, scale, fontName, fontSize, opts) {
   octx.drawImage(work, ox, oy);
 }
 
-function parseGeminiResponse(text){const r={hook:"",caption:"",context:"",tupleRaw:""};const hk=text.match(/\*?\*?Hook:?\*?\*?\s*([\s\S]*?)(?=\*?\*?Caption:?\*?\*?)/i);const cp=text.match(/\*?\*?Caption:?\*?\*?\s*([\s\S]*?)(?=\*?\*?Context:?\*?\*?)/i);const cx=text.match(/\*?\*?Context:?\*?\*?\s*([\s\S]*?)(?=\*?\*?Transfer Data:?\*?\*?)/i);const td=text.match(/\*?\*?Transfer Data:?\*?\*?\s*([\s\S]*?)$/i);if(hk)r.hook=hk[1].trim();if(cp)r.caption=cp[1].trim();if(cx)r.context=cx[1].trim();if(td){let raw=td[1].trim().replace(/^```(?:python)?\s*/i,'').replace(/\s*```\s*$/,'');r.tupleRaw=raw.trim()}return r}
 
-function parseGeminiSceneResponse(text){const r={hook:"",caption:"",context:"",excerpt:""};const hk=text.match(/\*?\*?Hook:?\*?\*?\s*([\s\S]*?)(?=\*?\*?Caption:?\*?\*?)/i);const cp=text.match(/\*?\*?Caption:?\*?\*?\s*([\s\S]*?)(?=\*?\*?Context:?\*?\*?)/i);const cx=text.match(/\*?\*?Context:?\*?\*?\s*([\s\S]*?)(?=\*?\*?Excerpt:?\*?\*?)/i);const ex=text.match(/\*?\*?Excerpt:?\*?\*?\s*([\s\S]*?)$/i);if(hk)r.hook=hk[1].trim();if(cp)r.caption=cp[1].trim();if(cx)r.context=cx[1].trim();if(ex)r.excerpt=ex[1].trim().replace(/^```\s*/,'').replace(/\s*```\s*$/,'').trim();return r}
 
 function splitReactionFromCaption(captionText){
   if(!captionText)return{reaction:"",caption:""};
@@ -1126,6 +893,8 @@ function gwSettings(){
   const g=(k,d)=>{try{const v=localStorage.getItem(k);return v==null||v===""?d:v}catch(e){return d}};
   return {on:g("pm_text_provider","claude")==="gateway",base:g("btk_ai_base","http://127.0.0.1:2048/v1beta"),key:g("btk_ai_key",""),model:g("pm_gw_model","gemini-4-neon")};
 }
+// Name shown in status messages and errors: "Gemini" when the gateway is on, else "Claude".
+function aiName(){return gwSettings().on?"Gemini":"Claude"}
 function anthropicToGemini(body){
   const textOf=(c)=>typeof c==="string"?c:(Array.isArray(c)?c.filter(b=>b&&b.type==="text").map(b=>b.text).join("\n\n"):"");
   const partsOf=(c)=>{
@@ -1240,9 +1009,10 @@ function BookTokApp(){
   useEffect(()=>{try{localStorage.setItem("pm_text_provider",textProvider);localStorage.setItem("pm_gw_model",gwModel);localStorage.setItem("btk_ai_base",gwBase);localStorage.setItem("btk_ai_key",gwKey)}catch(e){}},[textProvider,gwModel,gwBase,gwKey]);
   // what the "is a key set?" checks look at
   const claudeKey=textProvider==="gateway"?(gwKey.trim()?"gateway":""):anthropicKey;
+  const AI=textProvider==="gateway"?"Gemini":"Claude"; // name shown in the UI
+  const keyHint=textProvider==="gateway"?"Add your gateway API key on the Generate tab":"Add your Anthropic API key on the Generate tab";
   const[model,setModel]=useState("gemini-3.1-pro-preview");
-  const[useGeminiFallback,setUseGeminiFallback]=useState(false); // Sonnet does excerpts by default; this opts back into the old Gemini path
-  const[showFallback,setShowFallback]=useState(false);
+  const[showGeminiKey,setShowGeminiKey]=useState(false);
   const[pdfFile,setPdfFile]=useState(null);
   const[pdfText,setPdfText]=useState("");
   const[selectedVibe,setSelectedVibe]=useState("");
@@ -1533,30 +1303,6 @@ function BookTokApp(){
 
   const handlePDF=useCallback(async(file)=>{if(!file||file.type!=='application/pdf'){setError("Please upload a PDF file.");return}setPdfFile(file);setError("");setLoadingStatus("Extracting text...");setLoading(true);try{const t=await extractPDFText(file);if(!t.trim())throw new Error("No text found");setPdfText(t);setLoading(false);setLoadingStatus("")}catch(e){setError("Extract failed: "+e.message);setLoading(false);setLoadingStatus("")}},[]);
 
-  const geminiActive = useGeminiFallback && !!apiKey.trim();
-  const generateLabel = geminiActive ? "Generate — Gemini Fallback" : "Generate with Claude";
-
-  // Retry helper for Gemini API calls — retries up to 3 times with delay
-  const geminiRetryFetch=useCallback(async(url,options,label)=>{
-    const MAX_RETRIES=3;const DELAY_MS=4000;
-    for(let attempt=1;attempt<=MAX_RETRIES;attempt++){
-      setLoadingStatus(attempt>1?`${label} (retry ${attempt}/${MAX_RETRIES})...`:`${label}...`);
-      const res=await fetch(url,options);
-      if(res.status===429&&attempt<MAX_RETRIES){
-        setLoadingStatus(`Rate limited — waiting ${DELAY_MS/1000}s before retry ${attempt+1}...`);
-        await new Promise(r=>setTimeout(r,DELAY_MS));continue
-      }
-      if(!res.ok){const e=await res.json().catch(()=>({}));throw new Error("Gemini: "+(e?.error?.message||`API ${res.status}`))}
-      const data=await res.json();const text=data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if(!text&&attempt<MAX_RETRIES){
-        setLoadingStatus(`Empty response — retrying (${attempt+1}/${MAX_RETRIES})...`);
-        await new Promise(r=>setTimeout(r,DELAY_MS));continue
-      }
-      if(!text)throw new Error("Gemini returned empty response after "+MAX_RETRIES+" attempts");
-      return text
-    }
-    throw new Error("Gemini failed after "+MAX_RETRIES+" attempts")
-  },[]);
 
   // Convert Sonnet's JSON tuples array -> the (""text"", "tag") string the renderer expects
   const tuplesArrayToRaw=useCallback((arr)=>{
@@ -1609,7 +1355,8 @@ function BookTokApp(){
   },[]);
 
   const callSonnetScene=useCallback(async(vibe,bookText,chooseMode=false)=>{
-    setLoadingStatus(chooseMode?"Claude: Finding the strongest scene...":"Claude: Reading book & finding scene...");
+    const ai=aiName();
+    setLoadingStatus(chooseMode?`${ai}: Finding the strongest scene...`:`${ai}: Reading book & finding scene...`);
     const vibeInstruction=chooseMode
       ? `Find the SINGLE strongest BookTok moment in this book — the scene most likely to stop a scroll and drive saves — regardless of which trope it fits. Then, in the JSON, add a "chosen_trope" key naming the trope it best represents (a short phrase).`
       : `Vibe/Trope to find: ${vibe}`;
@@ -1618,12 +1365,12 @@ function BookTokApp(){
       return await claudeFetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:ANTHROPIC_HEADERS,body:JSON.stringify({model:claudeModel,max_tokens:16000,output_config:{effort:eff},system:buildCachedBookBlocks(bookText),messages:[{role:"user",content:`${SONNET_SCENE_PROMPT}\n\n${vibeInstruction}`}]})});
     }
     let res=await sceneCall(effort);
-    if(!res.ok){const e=await res.json().catch(()=>({}));throw new Error("Claude: "+(e?.error?.message||`API ${res.status}`))}
+    if(!res.ok){const e=await res.json().catch(()=>({}));throw new Error(ai+": "+(e?.error?.message||`API ${res.status}`))}
     let data=await res.json();recordCacheUsage(data);
     // If it ran out of room mid-think (only a thinking block, stop_reason max_tokens),
     // retry once at lower effort so thinking is shorter and the excerpt fits.
     if(!anthropicText(data)&&data?.stop_reason==="max_tokens"&&effort!=="low"){
-      setLoadingStatus("Claude thought a lot — retrying at lower effort...");
+      setLoadingStatus(`${ai} thought a lot — retrying at lower effort...`);
       res=await sceneCall(EFFORT_FALLBACK[effort]||"low");
       if(res.ok){const d2=await res.json();recordCacheUsage(d2);if(anthropicText(d2))data=d2;}
     }
@@ -1633,7 +1380,7 @@ function BookTokApp(){
       const stop=data?.stop_reason?` (stop_reason: ${data.stop_reason})`:"";
       const blocks=Array.isArray(data?.content)?data.content.map(b=>b&&b.type).filter(Boolean).join(", "):"none";
       console.error("Claude scene — no text block. Blocks:",blocks,"Full response:",data);
-      throw new Error(`Claude returned no text block${stop}. Block types: [${blocks}]. Logged to console.`);
+      throw new Error(`${ai} returned no text block${stop}. Block types: [${blocks}]. Logged to console.`);
     }
     let clean=text.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```\s*$/,'').trim();
     // Be forgiving: pull the outermost {...} if there's any stray text around it
@@ -1649,10 +1396,10 @@ function BookTokApp(){
       try{obj=JSON.parse(repaired)}
       catch(err2){
         console.error("Sonnet scene — raw response that failed JSON.parse:\n",text);
-        throw new Error("Claude's response wasn't valid JSON. The raw response was logged to the browser console (Inspect → Console). Try regenerating.");
+        throw new Error(ai+"'s response wasn't valid JSON. The raw response was logged to the browser console (Inspect → Console). Try regenerating.");
       }
     }
-    if(!obj.tuples||!Array.isArray(obj.tuples)||obj.tuples.length===0)throw new Error("Claude didn't return an excerpt. Try again.");
+    if(!obj.tuples||!Array.isArray(obj.tuples)||obj.tuples.length===0)throw new Error(ai+" didn't return an excerpt. Try again.");
     return obj;
   },[claudeKey,claudeModel,effort,ANTHROPIC_HEADERS,buildCachedBookBlocks,recordCacheUsage]);
 
@@ -1688,17 +1435,11 @@ ${VIBES.map(v=>`- ${v}`).join("\n")}`;
     const vibe=customVibe.trim()||selectedVibe;
     const chooseMode=letClaudeChoose&&!vibe; // only "choose" when no explicit vibe picked
     if(!vibe&&!chooseMode){setError("Please select or enter a vibe.");return}
-    const geminiPath=useGeminiFallback&&apiKey.trim();
-    if(!geminiPath&&!claudeKey.trim()){setError("Please enter your Claude API key (or enable the Gemini fallback in settings).");return}
-    if(geminiPath&&!apiKey.trim()){setError("Gemini fallback is on but no Gemini API key is set.");return}
-    if(geminiPath&&chooseMode){setError("\u2018Let Claude choose\u2019 needs the Claude path. Turn off the Gemini fallback to use it.");return}
+    if(!claudeKey.trim()){setError(textProvider==="gateway"?"Please enter your gateway API key.":"Please enter your Claude API key.");return}
     setError("");setLoading(true);
     const truncated=pdfText.length>300000?pdfText.substring(0,300000):pdfText;
-    const geminiUrl=`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey.trim()}`;
-    const geminiOpts=(prompt)=>({method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{temperature:0.9,maxOutputTokens:8192}})});
-
-    if(!geminiPath){
-      // === SONNET MODE (default): one call reads book, picks scene, returns tuples ===
+    {
+      // One call reads the book, picks the scene, returns tuples (Claude, or Gemini via the gateway)
       try{
         const obj=await callSonnetScene(vibe,pdfText,chooseMode);
         // Non-blocking drift check: does the stated first line match the actual first tuple of dialogue/text?
@@ -1711,7 +1452,7 @@ ${VIBES.map(v=>`- ${v}`).join("\n")}`;
         setHook(obj.hook||"");
         const _sc=splitReactionFromCaption(obj.caption||"");setReaction(_sc.reaction);setCaption(_sc.caption);setContext(obj.context||"");
         const bm=(obj.caption||"").match(/\uD83D\uDCDA\s*:?\s*(.+?)(?:\n|$)/);if(bm)setAuthor(bm[1].trim());else if(selectedBook)setAuthor(`${selectedBook.title} by ${selectedBook.author}`);
-        if(chooseMode&&obj.chosen_trope)setSelectedVibe(obj.chosen_trope); // reflect what Claude picked
+        if(chooseMode&&obj.chosen_trope)setSelectedVibe(obj.chosen_trope); // reflect what the model picked
         const rawTuple=tuplesArrayToRaw(obj.tuples);
         const fixedTuple=autoFixFlowTags(rawTuple);
         setTupleRaw(fixedTuple);
@@ -1720,38 +1461,8 @@ ${VIBES.map(v=>`- ${v}`).join("\n")}`;
         generateBookSummary(truncated);
       }catch(e){setError(e.message);setLoading(false);setLoadingStatus("")}
 
-    } else if(claudeKey.trim()){
-      // === FALLBACK HYBRID: Gemini finds scene → Sonnet formats tuples ===
-      try{
-        const gemText=await geminiRetryFetch(geminiUrl,geminiOpts(`${GEMINI_SCENE_PROMPT}\n\nVibe/Trope to find: ${vibe}\n\nBook text:\n${truncated}`),"Gemini: Finding scene");
-        const scene=parseGeminiSceneResponse(gemText);
-        if(!scene.excerpt)throw new Error("Gemini didn't return an excerpt. Try again.");
-        setHook(scene.hook);const _sc=splitReactionFromCaption(scene.caption);setReaction(_sc.reaction);setCaption(_sc.caption);setContext(scene.context);
-        const bm=scene.caption.match(/\uD83D\uDCDA\s*:?\s*(.+?)(?:\n|$)/);if(bm)setAuthor(bm[1].trim());else if(selectedBook)setAuthor(`${selectedBook.title} by ${selectedBook.author}`);
-        setLoadingStatus("Claude: Formatting tuples...");
-        const sonRes=await claudeFetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":anthropicKey.trim(),"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:claudeModel,max_tokens:16000,output_config:{effort},messages:[{role:"user",content:`${SONNET_TUPLE_PROMPT}\n\nHere is the excerpt to format:\n\n${scene.excerpt}`}]})});
-        if(!sonRes.ok){const e=await sonRes.json().catch(()=>({}));throw new Error("Sonnet: "+(e?.error?.message||`API ${sonRes.status}`))}
-        const sonData=await sonRes.json();const sonText=anthropicText(sonData);if(!sonText)throw new Error("Sonnet returned empty response");
-        const cleanTuple=sonText.trim().replace(/^```(?:python)?\s*/i,'').replace(/\s*```\s*$/,'').trim();
-        const fixedTuple=autoFixFlowTags(cleanTuple);
-        setTupleRaw(fixedTuple);
-        setStep("results");setActiveTab("excerpt");setLoading(false);setLoadingStatus("");
-        if(fixedTuple)setTimeout(()=>autoRender(fixedTuple),300);
-        generateBookSummary(truncated);
-      }catch(e){setError(e.message);setLoading(false);setLoadingStatus("")}
-
-    } else {
-      // === FALLBACK GEMINI-ONLY: Gemini does everything ===
-      try{
-        const text=await geminiRetryFetch(geminiUrl,geminiOpts(`${GEMINI_SYSTEM_PROMPT}\n\nVibe/Trope to find: ${vibe}\n\nBook text:\n${truncated}`),"Sending to Gemini");
-        const parsed=parseGeminiResponse(text);const fixedTuple=parsed.tupleRaw?autoFixFlowTags(parsed.tupleRaw):parsed.tupleRaw;setHook(parsed.hook);const _pc=splitReactionFromCaption(parsed.caption);setReaction(_pc.reaction);setCaption(_pc.caption);setContext(parsed.context);setTupleRaw(fixedTuple);
-        const bm=parsed.caption.match(/\uD83D\uDCDA\s*:?\s*(.+?)(?:\n|$)/);if(bm)setAuthor(bm[1].trim());else if(selectedBook)setAuthor(`${selectedBook.title} by ${selectedBook.author}`);
-        setStep("results");setActiveTab("excerpt");setLoading(false);setLoadingStatus("");
-        if(fixedTuple)setTimeout(()=>autoRender(fixedTuple),300);
-        generateBookSummary(truncated);
-      }catch(e){setError("Gemini error: "+e.message);setLoading(false);setLoadingStatus("")}
     }
-  },[apiKey,claudeKey,claudeModel,model,pdfText,selectedVibe,customVibe,selectedBook,useGeminiFallback,letClaudeChoose,geminiRetryFetch,callSonnetScene,tuplesArrayToRaw]);
+  },[claudeKey,textProvider,pdfText,selectedVibe,customVibe,selectedBook,letClaudeChoose,callSonnetScene,tuplesArrayToRaw]);
 
   // Auto-scan tropes when a book is selected (skips if cached or no Claude key)
   const scanInFlightFor=useRef(null);
@@ -1908,7 +1619,7 @@ ${bookText.substring(0,200000)}`}]}],generationConfig:{temperature:0.3,maxOutput
 
   // === HOOK FORGE: Generate 5 hook variants using Anthropic ===
   const generateHookVariants=useCallback(async()=>{
-    if(!claudeKey.trim()){setHookForgeError("Add your Anthropic API key on the Generate tab to use Hook Forge.");return}
+    if(!claudeKey.trim()){setHookForgeError(keyHint+" to use Hook Forge.");return}
     const excerptText=tupleRaw?parseTupleData(tupleRaw).map(e=>e.text).join(' '):'';
     if(!excerptText&&!context&&!hook){setHookForgeError("Generate an excerpt first.");return}
     setHookForgeLoading(true);setHookForgeError("");setHookVariants([]);setHookForgeOpen(true);
@@ -1987,7 +1698,7 @@ JSON only. No markdown, no backticks.
       else throw new Error("Unexpected response format");
     }catch(e){setHookForgeError("Hook Forge failed: "+e.message)}
     setHookForgeLoading(false);
-  },[claudeKey,claudeModel,effort,hook,context,tupleRaw,bookSummary]);
+  },[claudeKey,keyHint,claudeModel,effort,hook,context,tupleRaw,bookSummary]);
 
   // === CAPTION BUILDER: Auto-detect tropes and build caption ===
   const detectTropesAndBuildCaption=useCallback(async()=>{
@@ -2053,7 +1764,7 @@ No markdown, no backticks.
 
   // === EXCERPT SWAP: Format raw text into tuples and regenerate hook/reaction/caption ===
   const formatAndRegenerate=useCallback(async()=>{
-    if(!claudeKey.trim()){setSwapError("Add your Anthropic API key on the Generate tab.");return}
+    if(!claudeKey.trim()){setSwapError(keyHint+".");return}
     if(!swapText.trim()){setSwapError("Paste or edit the excerpt text first.");return}
     setSwapLoading(true);setSwapError("");
     try{
@@ -2099,7 +1810,7 @@ No markdown, no backticks.
       setSwapOpen(false);
     }catch(e){setSwapError(e.message)}
     setSwapLoading(false);
-  },[claudeKey,claudeModel,effort,swapText,author,context,mysteryMode,bookSummary,autoRender]);
+  },[claudeKey,keyHint,claudeModel,effort,swapText,author,context,mysteryMode,bookSummary,autoRender]);
 
   const tabStyle=(t)=>({padding:"8px 18px",fontSize:"12px",fontWeight:600,cursor:"pointer",border:"none",borderBottom:activeTab===t?"2px solid #e85d3a":"2px solid transparent",backgroundColor:"transparent",color:activeTab===t?"#1a1815":"#a09a93",fontFamily:UI_FONT,transition:"all 0.15s",letterSpacing:"0.3px"});
   const catTabStyle=(id)=>({padding:"6px 14px",fontSize:"12px",fontWeight:500,cursor:"pointer",border:"1px solid",borderColor:activeCatId===id?"#e85d3a":"#e8e6e1",borderRadius:"20px",backgroundColor:activeCatId===id?"#fef0ec":"transparent",color:activeCatId===id?"#e85d3a":"#a09a93",fontFamily:UI_FONT,transition:"all 0.15s",whiteSpace:"nowrap"});
@@ -2136,7 +1847,7 @@ No markdown, no backticks.
               </div>
             );
           })()}
-          <span style={{fontSize:"10px",color:"#a09a93"}}>{geminiActive?"gemini + claude":"claude"}</span>
+          <span style={{fontSize:"10px",color:"#a09a93"}}>{AI.toLowerCase()}</span>
         </div>
       </div>
 
@@ -2186,7 +1897,7 @@ No markdown, no backticks.
             <div style={{animation:"fadeIn 0.25s ease"}}>
               <div style={{marginBottom:"24px"}}>
                 <h3 style={{fontFamily:"'Fraunces',serif",fontSize:"20px",fontWeight:700,color:"#1a1815",marginBottom:"4px"}}>Connect your AI</h3>
-                <p style={{fontSize:"12px",color:"#a09a93",fontFamily:UI_FONT}}>Claude reads the book and finds your excerpt.</p>
+                <p style={{fontSize:"12px",color:"#a09a93",fontFamily:UI_FONT}}>{AI} reads the book and finds your excerpt.</p>
               </div>
 
               <div style={{...ST.card,display:"flex",flexDirection:"column",gap:"16px",marginBottom:"16px"}}>
@@ -2235,18 +1946,14 @@ No markdown, no backticks.
                 </div>
               </div>
 
-              {/* Advanced: Gemini fallback (collapsed by default) */}
+              {/* Optional Gemini API key — used for photo matching & book summaries (not the text model) */}
               <div style={{...ST.card,marginBottom:"16px",padding:"0",overflow:"hidden"}}>
-                <button onClick={()=>setShowFallback(s=>!s)} style={{width:"100%",background:"transparent",border:"none",padding:"12px 16px",display:"flex",alignItems:"center",justifyContent:"space-between",cursor:"pointer",fontFamily:UI_FONT}}>
-                  <span style={{fontSize:"11px",color:"#a09a93",letterSpacing:"0.3px"}}>Advanced — Gemini fallback</span>
-                  <span style={{fontSize:"11px",color:"#c4bfb8"}}>{showFallback?"−":"+"}</span>
+                <button onClick={()=>setShowGeminiKey(s=>!s)} style={{width:"100%",background:"transparent",border:"none",padding:"12px 16px",display:"flex",alignItems:"center",justifyContent:"space-between",cursor:"pointer",fontFamily:UI_FONT}}>
+                  <span style={{fontSize:"11px",color:"#a09a93",letterSpacing:"0.3px"}}>Optional — Gemini API key for photo matching &amp; book summaries</span>
+                  <span style={{fontSize:"11px",color:"#c4bfb8"}}>{showGeminiKey?"−":"+"}</span>
                 </button>
-                {showFallback&&(
+                {showGeminiKey&&(
                   <div style={{padding:"4px 16px 16px",display:"flex",flexDirection:"column",gap:"14px",borderTop:"1px solid #f0eeea"}}>
-                    <label style={{display:"flex",alignItems:"center",gap:"10px",cursor:"pointer",fontSize:"12px",color:"#6b6660"}}>
-                      <input type="checkbox" checked={useGeminiFallback} onChange={e=>setUseGeminiFallback(e.target.checked)} style={{cursor:"pointer"}} />
-                      Use Gemini to find scenes instead of Claude
-                    </label>
                     <div>
                       <label style={ST.label}>Gemini API Key</label>
                       <input type="password" value={apiKey} onChange={e=>setApiKey(e.target.value)} placeholder="Paste your Gemini API key" style={{...ST.input,fontFamily:"'DM Sans', sans-serif",fontSize:"13px"}} />
@@ -2262,15 +1969,15 @@ No markdown, no backticks.
               </div>
 
               {/* Mode indicator */}
-              {(()=>{const gem=useGeminiFallback&&apiKey.trim();const ready=gem||claudeKey.trim();return(
+              {(()=>{const ready=claudeKey.trim();return(
               <div style={{marginBottom:"24px",padding:"10px 14px",borderRadius:"8px",backgroundColor:ready?"#edf7f1":"#faf9f7",border:`1px solid ${ready?"#c3e6cb":"#e8e6e1"}`,display:"flex",alignItems:"center",gap:"10px"}}>
                 <div style={{width:"8px",height:"8px",borderRadius:"50%",backgroundColor:ready?"#2da562":"#c4bfb8"}} />
                 <span style={{fontSize:"11px",color:ready?"#2da562":"#a09a93"}}>
-                  {gem?"Fallback: Gemini finds scenes → Claude formats tuples":claudeKey.trim()?(textProvider==="gateway"?`Gateway Mode: ${gwModel} reads the book, finds the scene & formats tuples`:"Claude Mode: Claude reads the book, finds the scene & formats tuples"):"Add your Claude API key to begin"}
+                  {claudeKey.trim()?(textProvider==="gateway"?`Gateway Mode: ${gwModel} reads the book, finds the scene & formats tuples`:"Claude Mode: Claude reads the book, finds the scene & formats tuples"):(textProvider==="gateway"?"Add your gateway API key to begin":"Add your Claude API key to begin")}
                 </span>
               </div>);})()}
 
-              {(()=>{const ready=(useGeminiFallback&&apiKey.trim())||claudeKey.trim();return(
+              {(()=>{const ready=claudeKey.trim();return(
               <button onClick={()=>setWizardStep(2)} disabled={!ready} style={{...ST.btn,width:"100%",padding:"14px",backgroundColor:!ready?"#f0eeea":"#e85d3a",color:!ready?"#a09a93":"#fff",fontSize:"14px",borderRadius:"10px"}}>
                 Continue →
               </button>);})()}
@@ -2373,9 +2080,9 @@ No markdown, no backticks.
                 <p style={{fontSize:"12px",color:"#a09a93",fontFamily:UI_FONT}}>What kind of scene are you looking for in <strong style={{color:"#1a1815"}}>{selectedBook?.title||"this book"}</strong>?</p>
               </div>
 
-              {/* Let Claude choose */}
+              {/* Let the model choose */}
               <button onClick={()=>{setLetClaudeChoose(true);setSelectedVibe("");setCustomVibe("")}} disabled={loading} style={{width:"100%",padding:"12px 14px",marginBottom:"14px",borderRadius:"10px",border:letClaudeChoose?"1px solid #e85d3a":"1px dashed #d8d4cd",backgroundColor:letClaudeChoose?"#fef0ec":"#faf9f7",color:letClaudeChoose?"#e85d3a":"#6b6660",cursor:"pointer",fontSize:"13px",fontFamily:UI_FONT,fontWeight:500,transition:"all 0.15s",textAlign:"left"}}>
-                ✨ Let Claude pick the best scene
+                ✨ Let {AI} pick the best scene
                 <span style={{display:"block",fontSize:"11px",color:letClaudeChoose?"#e8896f":"#a09a93",fontWeight:400,marginTop:"2px"}}>Skips trope selection — finds the strongest moment in the book</span>
               </button>
 
@@ -2415,7 +2122,7 @@ No markdown, no backticks.
                 <button onClick={()=>setWizardStep(2)} style={{...ST.btn,padding:"14px 20px",backgroundColor:"transparent",color:"#a09a93",border:"1px solid #e8e6e1",fontSize:"13px",borderRadius:"10px"}}>← Back</button>
                 {(()=>{const canGo=letClaudeChoose||selectedVibe||customVibe.trim();return(
                 <button onClick={callGemini} disabled={loading||!canGo} style={{...ST.btn,flex:1,padding:"14px",backgroundColor:loading||!canGo?"#f0eeea":"#e85d3a",color:loading||!canGo?"#a09a93":"#fff",fontSize:"14px",borderRadius:"10px"}}>
-                  {loading?(<span style={{display:"flex",alignItems:"center",justifyContent:"center",gap:"8px"}}><span style={{display:"inline-block",width:"14px",height:"14px",border:"2px solid rgba(255,255,255,0.3)",borderTopColor:"#fff",borderRadius:"50%",animation:"spin 0.8s linear infinite"}} />{loadingStatus}</span>):(letClaudeChoose?"Generate — Claude's Pick":generateLabel)}
+                  {loading?(<span style={{display:"flex",alignItems:"center",justifyContent:"center",gap:"8px"}}><span style={{display:"inline-block",width:"14px",height:"14px",border:"2px solid rgba(255,255,255,0.3)",borderTopColor:"#fff",borderRadius:"50%",animation:"spin 0.8s linear infinite"}} />{loadingStatus}</span>):(letClaudeChoose?`Generate — ${AI}'s Pick`:`Generate with ${AI}`)}
                 </button>);})()}
               </div>
             </div>
@@ -2554,7 +2261,7 @@ No markdown, no backticks.
                 <div style={{display:"flex",alignItems:"center",gap:"8px"}}>
                   <span style={{fontSize:"13px"}}>⚡</span>
                   <label style={{...ST.label,marginBottom:0,color:"#b8a040"}}>Hook Forge</label>
-                  <span style={{fontSize:"9px",padding:"1px 6px",borderRadius:"3px",backgroundColor:"#faf6e6",color:"#8b7020",fontFamily:"'DM Sans', sans-serif",border:"1px solid #e8ddb0"}}>Claude-powered</span>
+                  <span style={{fontSize:"9px",padding:"1px 6px",borderRadius:"3px",backgroundColor:"#faf6e6",color:"#8b7020",fontFamily:"'DM Sans', sans-serif",border:"1px solid #e8ddb0"}}>{AI}-powered</span>
                 </div>
                 <button onClick={hookForgeLoading?undefined:generateHookVariants} disabled={hookForgeLoading} style={{...ST.btn,padding:"5px 14px",fontSize:"10px",backgroundColor:hookForgeLoading?"#f0eeea":"#faf6e6",color:hookForgeLoading?"#a09a93":"#8b7020",border:"1px solid #e8ddb0",transition:"all 0.15s"}}>
                   {hookForgeLoading?"Generating...":"Generate 7 Variants"}
@@ -2663,7 +2370,7 @@ No markdown, no backticks.
           <div onClick={()=>{setChatOpen(!chatOpen);if(!chatOpen)setTimeout(()=>chatInputRef.current?.focus(),100)}} style={{padding:"10px 24px",backgroundColor:"#fff",borderTop:"1px solid #e8e6e1",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between",userSelect:"none"}}>
             <div style={{display:"flex",alignItems:"center",gap:"10px"}}>
               <span style={{fontSize:"14px"}}>💬</span>
-              <span style={{fontSize:"12px",fontWeight:600,color:"#6b6660",fontFamily:UI_FONT}}>Ask Claude about this scene</span>
+              <span style={{fontSize:"12px",fontWeight:600,color:"#6b6660",fontFamily:UI_FONT}}>Ask {AI} about this scene</span>
               {chatMessages.length>0&&<span style={{fontSize:"9px",backgroundColor:"#f0eeea",padding:"1px 6px",borderRadius:"8px",color:"#a09a93",fontFamily:"'DM Sans', sans-serif"}}>{chatMessages.length}</span>}
             </div>
             <div style={{display:"flex",alignItems:"center",gap:"12px"}}>
@@ -2682,7 +2389,7 @@ No markdown, no backticks.
                 <span style={{fontSize:"10px",color:"#a09a93",fontFamily:"'DM Sans', sans-serif",textTransform:"uppercase",letterSpacing:"1px"}}>Context:</span>
                 <button onClick={()=>setChatContextMode("excerpt")} style={{padding:"4px 12px",fontSize:"11px",borderRadius:"12px",border:"1px solid",cursor:"pointer",fontFamily:UI_FONT,borderColor:chatContextMode==="excerpt"?"#e85d3a":"#e8e6e1",backgroundColor:chatContextMode==="excerpt"?"#f0eeea":"transparent",color:chatContextMode==="excerpt"?"#1a1815":"#a09a93",transition:"all 0.15s"}}>Excerpt Only</button>
                 <button onClick={()=>setChatContextMode("full")} style={{padding:"4px 12px",fontSize:"11px",borderRadius:"12px",border:"1px solid",cursor:"pointer",fontFamily:UI_FONT,borderColor:chatContextMode==="full"?"#e85d3a":"#e8e6e1",backgroundColor:chatContextMode==="full"?"#f0eeea":"transparent",color:chatContextMode==="full"?"#1a1815":"#a09a93",transition:"all 0.15s"}}>Full Book</button>
-                <span style={{fontSize:"10px",color:"#c4bfb8",fontFamily:"'DM Sans', sans-serif",marginLeft:"4px"}}>{chatContextMode==="full"?"Claude can see the entire book":"Claude sees hook + caption + context + excerpt"}</span>
+                <span style={{fontSize:"10px",color:"#c4bfb8",fontFamily:"'DM Sans', sans-serif",marginLeft:"4px"}}>{chatContextMode==="full"?`${AI} can see the entire book`:`${AI} sees hook + caption + context + excerpt`}</span>
               </div>
 
               {/* Messages */}
@@ -2722,7 +2429,7 @@ No markdown, no backticks.
 
               {/* Input */}
               <div style={{padding:"10px 24px 14px",borderTop:"1px solid #f0eeea",display:"flex",gap:"8px",flexShrink:0}}>
-                <input ref={chatInputRef} value={chatInput} onChange={e=>setChatInput(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendChat()}}} placeholder={claudeKey?"Ask about this scene...":"Enter your Anthropic API key on the Generate tab first"} disabled={!claudeKey.trim()} style={{...ST.input,flex:1,fontSize:"13px",padding:"10px 14px",backgroundColor:"#fff",borderColor:"#e8e6e1"}} />
+                <input ref={chatInputRef} value={chatInput} onChange={e=>setChatInput(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendChat()}}} placeholder={claudeKey?"Ask about this scene...":keyHint+" first"} disabled={!claudeKey.trim()} style={{...ST.input,flex:1,fontSize:"13px",padding:"10px 14px",backgroundColor:"#fff",borderColor:"#e8e6e1"}} />
                 <button onClick={sendChat} disabled={chatLoading||!chatInput.trim()||!claudeKey.trim()} style={{...ST.btn,padding:"10px 20px",backgroundColor:chatLoading||!chatInput.trim()||!claudeKey.trim()?"#f0eeea":"#e85d3a",color:chatLoading||!chatInput.trim()||!claudeKey.trim()?"#a09a93":"#fff",fontSize:"13px",whiteSpace:"nowrap"}}>Send</button>
               </div>
             </div>
