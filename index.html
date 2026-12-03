@@ -1168,7 +1168,14 @@ async function claudeFetch(url,opts){
     if(res.netErr)return reply(502,{error:{message:"Couldn't reach the gateway"}});
   }
   const isBusy=x=>x&&x.r&&!x.r.ok&&([429,500,502,503,504].includes(x.r.status)||/high demand|overloaded|unavailable|try again/i.test((x.j.error&&x.j.error.message)||""));
-  for(const wait of [3000,8000,15000,25000]){if(!isBusy(res))break;await new Promise(z=>setTimeout(z,wait));res=await send(req);if(res.netErr)return reply(502,{error:{message:"Couldn't reach the gateway"}});}
+  const note=t=>{try{window.dispatchEvent(new CustomEvent("gw-retry",{detail:t}))}catch(e){}};
+  let n=0;
+  for(const wait of [3000,8000,15000,25000]){if(!isBusy(res))break;n++;
+    const until=Date.now()+wait;const tk=setInterval(()=>note(`⏳ ${gw.model} is busy (high demand) — retry ${n} of 4 in ${Math.max(1,Math.ceil((until-Date.now())/1000))}s…`),500);
+    note(`⏳ ${gw.model} is busy (high demand) — retry ${n} of 4 in ${Math.ceil(wait/1000)}s…`);
+    await new Promise(z=>setTimeout(z,wait));clearInterval(tk);note(`⏳ Retry ${n} of 4: asking ${gw.model} again…`);
+    res=await send(req);if(res.netErr){note("");return reply(502,{error:{message:"Couldn't reach the gateway"}});}}
+  if(n)note("");
   if(!res.r.ok)return reply(res.r.status,{error:{message:(res.j.error&&res.j.error.message)||`Gateway error ${res.r.status}`}});
   const cand=(res.j.candidates||[])[0]||{};
   const text=((cand.content&&cand.content.parts)||[]).filter(p=>!p.thought&&typeof p.text==="string").map(p=>p.text).join("");
@@ -1219,6 +1226,8 @@ function BookTokApp(){
   const[gwBase,setGwBase]=useState(()=>{try{return localStorage.getItem("btk_ai_base")||"http://127.0.0.1:2048/v1beta"}catch(e){return "http://127.0.0.1:2048/v1beta"}});
   const[gwKey,setGwKey]=useState(()=>{try{return localStorage.getItem("btk_ai_key")||""}catch(e){return ""}});
   const[gwTest,setGwTest]=useState("");
+  const[gwRetry,setGwRetry]=useState("");
+  useEffect(()=>{const h=e=>setGwRetry(e.detail||"");window.addEventListener("gw-retry",h);return()=>window.removeEventListener("gw-retry",h)},[]);
   useEffect(()=>{try{localStorage.setItem("pm_text_provider",textProvider);localStorage.setItem("pm_gw_model",gwModel);localStorage.setItem("btk_ai_base",gwBase);localStorage.setItem("btk_ai_key",gwKey)}catch(e){}},[textProvider,gwModel,gwBase,gwKey]);
   // what the "is a key set?" checks look at
   const claudeKey=textProvider==="gateway"?(gwKey.trim()?"gateway":""):anthropicKey;
@@ -2089,6 +2098,7 @@ No markdown, no backticks.
 
   return (
     <div style={{minHeight:"100vh",backgroundColor:"#f6f5f1",color:"#1a1815",fontFamily:UI_FONT}}>
+      {gwRetry&&<div style={{position:"fixed",bottom:"18px",left:"50%",transform:"translateX(-50%)",zIndex:9999,background:"#1a1815",color:"#fff",padding:"9px 16px",borderRadius:"10px",fontSize:"12px",boxShadow:"0 6px 24px rgba(0,0,0,.25)",maxWidth:"90vw"}}>{gwRetry}</div>}
 
       {/* Header */}
       <div style={{borderBottom:"1px solid #e8e6e1",padding:"12px 24px",display:"flex",alignItems:"center",justifyContent:"space-between",background:"#fff"}}>
