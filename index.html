@@ -1117,6 +1117,66 @@ const ST={
 
 const DEFAULT_CAT = {id:"default",name:"General"};
 
+// ---- Text model switch -----------------------------------------------------------
+// claudeFetch() is a drop-in for fetch() on Anthropic's /v1/messages. With the switch on
+// "gateway" it translates the request to Gemini's generateContent format, sends it to the
+// local gateway, and translates the reply back into Anthropic's shape, so the rest of the
+// app doesn't need to know which model answered.
+function gwSettings(){
+  const g=(k,d)=>{try{const v=localStorage.getItem(k);return v==null||v===""?d:v}catch(e){return d}};
+  return {on:g("pm_text_provider","claude")==="gateway",base:g("btk_ai_base","http://127.0.0.1:2048/v1beta"),key:g("btk_ai_key",""),model:g("pm_gw_model","gemini-4-neon")};
+}
+function anthropicToGemini(body){
+  const textOf=(c)=>typeof c==="string"?c:(Array.isArray(c)?c.filter(b=>b&&b.type==="text").map(b=>b.text).join("\n\n"):"");
+  const partsOf=(c)=>{
+    if(typeof c==="string")return[{text:c}];
+    const out=[];
+    for(const b of (c||[])){
+      if(!b)continue;
+      if(b.type==="text")out.push({text:b.text});
+      else if((b.type==="image"||b.type==="document")&&b.source&&b.source.type==="base64")out.push({inlineData:{mimeType:b.source.media_type,data:b.source.data}});
+    }
+    return out.length?out:[{text:""}];
+  };
+  const req={contents:(body.messages||[]).map(m=>({role:m.role==="assistant"?"model":"user",parts:partsOf(m.content)})),generationConfig:{}};
+  const sys=textOf(body.system);
+  if(sys)req.systemInstruction={parts:[{text:sys}]};
+  if(body.max_tokens)req.generationConfig.maxOutputTokens=body.max_tokens;
+  const eff=body.output_config&&body.output_config.effort;
+  if(eff)req.generationConfig.thinkingConfig={thinkingLevel:eff==="low"?"low":eff==="medium"?"medium":"high"};
+  return req;
+}
+async function claudeFetch(url,opts){
+  const gw=gwSettings();
+  if(!gw.on)return fetch(url,opts);
+  const reply=(status,obj)=>new Response(JSON.stringify(obj),{status,headers:{"Content-Type":"application/json"}});
+  if(!gw.key)return reply(400,{error:{message:"Add your gateway API key in Settings (Text model → Gemini via gateway)."}});
+  let body;try{body=JSON.parse(opts.body)}catch(e){return reply(400,{error:{message:"Bad request"}})}
+  const target=`${gw.base.replace(/\/+$/,"")}/models/${encodeURIComponent(gw.model)}:generateContent`;
+  const send=async(req)=>{
+    let r;
+    try{r=await fetch(target,{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":gw.key},body:JSON.stringify(req)})}
+    catch(e){return{netErr:true}}
+    return{r,j:await r.json().catch(()=>({}))};
+  };
+  const req=anthropicToGemini(body);
+  let res=await send(req);
+  if(res.netErr)return reply(502,{error:{message:"Couldn't reach the gateway at "+gw.base+" — is it running?"}});
+  // some models/gateways don't take a thinking level — retry once without it
+  if(!res.r.ok&&res.r.status===400&&req.generationConfig.thinkingConfig&&/think/i.test(JSON.stringify(res.j))){
+    delete req.generationConfig.thinkingConfig;res=await send(req);
+    if(res.netErr)return reply(502,{error:{message:"Couldn't reach the gateway"}});
+  }
+  if(!res.r.ok)return reply(res.r.status,{error:{message:(res.j.error&&res.j.error.message)||`Gateway error ${res.r.status}`}});
+  const cand=(res.j.candidates||[])[0]||{};
+  const text=((cand.content&&cand.content.parts)||[]).filter(p=>!p.thought&&typeof p.text==="string").map(p=>p.text).join("");
+  const um=res.j.usageMetadata||{};
+  return reply(200,{id:"gw_"+Date.now(),type:"message",role:"assistant",model:gw.model,
+    content:[{type:"text",text}],
+    stop_reason:cand.finishReason==="MAX_TOKENS"?"max_tokens":"end_turn",
+    usage:{input_tokens:um.promptTokenCount||0,output_tokens:um.candidatesTokenCount||0}});
+}
+
 function BookTokApp(){
   const[activeTab,setActiveTab]=useState("generate");
   const[step,setStep]=useState("upload");
@@ -1150,6 +1210,16 @@ function BookTokApp(){
     "claude-opus-5": ["low","medium","high","xhigh","max"],
   };
   const[effort,setEffort]=useState("medium");
+  // Text model switch: Claude via the Anthropic API, or Gemini via the local gateway
+  // (same gateway URL + key as BookTok Studio's AI settings — shared on this origin).
+  const[textProvider,setTextProvider]=useState(()=>{try{return localStorage.getItem("pm_text_provider")==="gateway"?"gateway":"claude"}catch(e){return "claude"}});
+  const[gwModel,setGwModel]=useState(()=>{try{return localStorage.getItem("pm_gw_model")||"gemini-4-neon"}catch(e){return "gemini-4-neon"}});
+  const[gwBase,setGwBase]=useState(()=>{try{return localStorage.getItem("btk_ai_base")||"http://127.0.0.1:2048/v1beta"}catch(e){return "http://127.0.0.1:2048/v1beta"}});
+  const[gwKey,setGwKey]=useState(()=>{try{return localStorage.getItem("btk_ai_key")||""}catch(e){return ""}});
+  const[gwTest,setGwTest]=useState("");
+  useEffect(()=>{try{localStorage.setItem("pm_text_provider",textProvider);localStorage.setItem("pm_gw_model",gwModel);localStorage.setItem("btk_ai_base",gwBase);localStorage.setItem("btk_ai_key",gwKey)}catch(e){}},[textProvider,gwModel,gwBase,gwKey]);
+  // what the "is a key set?" checks look at
+  const claudeKey=textProvider==="gateway"?(gwKey.trim()?"gateway":""):anthropicKey;
   const[model,setModel]=useState("gemini-3.1-pro-preview");
   const[useGeminiFallback,setUseGeminiFallback]=useState(false); // Sonnet does excerpts by default; this opts back into the old Gemini path
   const[showFallback,setShowFallback]=useState(false);
@@ -1525,7 +1595,7 @@ function BookTokApp(){
       : `Vibe/Trope to find: ${vibe}`;
     const EFFORT_FALLBACK={xhigh:"high",max:"high",high:"medium",medium:"low",low:"low"};
     async function sceneCall(eff){
-      return await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:ANTHROPIC_HEADERS,body:JSON.stringify({model:claudeModel,max_tokens:16000,output_config:{effort:eff},system:buildCachedBookBlocks(bookText),messages:[{role:"user",content:`${SONNET_SCENE_PROMPT}\n\n${vibeInstruction}`}]})});
+      return await claudeFetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:ANTHROPIC_HEADERS,body:JSON.stringify({model:claudeModel,max_tokens:16000,output_config:{effort:eff},system:buildCachedBookBlocks(bookText),messages:[{role:"user",content:`${SONNET_SCENE_PROMPT}\n\n${vibeInstruction}`}]})});
     }
     let res=await sceneCall(effort);
     if(!res.ok){const e=await res.json().catch(()=>({}));throw new Error("Claude: "+(e?.error?.message||`API ${res.status}`))}
@@ -1564,7 +1634,7 @@ function BookTokApp(){
     }
     if(!obj.tuples||!Array.isArray(obj.tuples)||obj.tuples.length===0)throw new Error("Claude didn't return an excerpt. Try again.");
     return obj;
-  },[anthropicKey,claudeModel,effort,ANTHROPIC_HEADERS,buildCachedBookBlocks,recordCacheUsage]);
+  },[claudeKey,claudeModel,effort,ANTHROPIC_HEADERS,buildCachedBookBlocks,recordCacheUsage]);
 
   // Scan a book once: which preset tropes are actually present, how strongly, and why.
   const scanBookTropes=useCallback(async(bookText)=>{
@@ -1580,7 +1650,7 @@ Return ONLY a JSON object (no markdown, no preamble) mapping each EXACT trope st
 
 Trope list (use these EXACT strings as keys):
 ${VIBES.map(v=>`- ${v}`).join("\n")}`;
-    const res=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:ANTHROPIC_HEADERS,body:JSON.stringify({model:claudeModel,max_tokens:12000,output_config:{effort},system:buildCachedBookBlocks(bookText),messages:[{role:"user",content:prompt}]})});
+    const res=await claudeFetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:ANTHROPIC_HEADERS,body:JSON.stringify({model:claudeModel,max_tokens:12000,output_config:{effort},system:buildCachedBookBlocks(bookText),messages:[{role:"user",content:prompt}]})});
     if(!res.ok){const e=await res.json().catch(()=>({}));throw new Error("Scan: "+(e?.error?.message||`API ${res.status}`))}
     const data=await res.json();recordCacheUsage(data);
     const text=anthropicText(data);
@@ -1591,7 +1661,7 @@ ${VIBES.map(v=>`- ${v}`).join("\n")}`;
     try{obj=JSON.parse(clean)}
     catch(err){const repaired=clean.replace(/[\u201C\u201D]/g,'"').replace(/[\u2018\u2019]/g,"'").replace(/,(\s*[\]}])/g,'$1');try{obj=JSON.parse(repaired)}catch(e2){console.error("Trope scan raw:\n",text);throw new Error("Scan response wasn't valid JSON.")}}
     return obj;
-  },[anthropicKey,claudeModel,effort,ANTHROPIC_HEADERS,buildCachedBookBlocks,recordCacheUsage]);
+  },[claudeKey,claudeModel,effort,ANTHROPIC_HEADERS,buildCachedBookBlocks,recordCacheUsage]);
 
   const callGemini=useCallback(async()=>{
     if(!pdfText.trim()){setError("No book selected or PDF text extracted.");return}
@@ -1599,7 +1669,7 @@ ${VIBES.map(v=>`- ${v}`).join("\n")}`;
     const chooseMode=letClaudeChoose&&!vibe; // only "choose" when no explicit vibe picked
     if(!vibe&&!chooseMode){setError("Please select or enter a vibe.");return}
     const geminiPath=useGeminiFallback&&apiKey.trim();
-    if(!geminiPath&&!anthropicKey.trim()){setError("Please enter your Claude API key (or enable the Gemini fallback in settings).");return}
+    if(!geminiPath&&!claudeKey.trim()){setError("Please enter your Claude API key (or enable the Gemini fallback in settings).");return}
     if(geminiPath&&!apiKey.trim()){setError("Gemini fallback is on but no Gemini API key is set.");return}
     if(geminiPath&&chooseMode){setError("\u2018Let Claude choose\u2019 needs the Claude path. Turn off the Gemini fallback to use it.");return}
     setError("");setLoading(true);
@@ -1630,7 +1700,7 @@ ${VIBES.map(v=>`- ${v}`).join("\n")}`;
         generateBookSummary(truncated);
       }catch(e){setError(e.message);setLoading(false);setLoadingStatus("")}
 
-    } else if(anthropicKey.trim()){
+    } else if(claudeKey.trim()){
       // === FALLBACK HYBRID: Gemini finds scene → Sonnet formats tuples ===
       try{
         const gemText=await geminiRetryFetch(geminiUrl,geminiOpts(`${GEMINI_SCENE_PROMPT}\n\nVibe/Trope to find: ${vibe}\n\nBook text:\n${truncated}`),"Gemini: Finding scene");
@@ -1639,7 +1709,7 @@ ${VIBES.map(v=>`- ${v}`).join("\n")}`;
         setHook(scene.hook);const _sc=splitReactionFromCaption(scene.caption);setReaction(_sc.reaction);setCaption(_sc.caption);setContext(scene.context);
         const bm=scene.caption.match(/\uD83D\uDCDA\s*:?\s*(.+?)(?:\n|$)/);if(bm)setAuthor(bm[1].trim());else if(selectedBook)setAuthor(`${selectedBook.title} by ${selectedBook.author}`);
         setLoadingStatus("Claude: Formatting tuples...");
-        const sonRes=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":anthropicKey.trim(),"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:claudeModel,max_tokens:16000,output_config:{effort},messages:[{role:"user",content:`${SONNET_TUPLE_PROMPT}\n\nHere is the excerpt to format:\n\n${scene.excerpt}`}]})});
+        const sonRes=await claudeFetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":anthropicKey.trim(),"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:claudeModel,max_tokens:16000,output_config:{effort},messages:[{role:"user",content:`${SONNET_TUPLE_PROMPT}\n\nHere is the excerpt to format:\n\n${scene.excerpt}`}]})});
         if(!sonRes.ok){const e=await sonRes.json().catch(()=>({}));throw new Error("Sonnet: "+(e?.error?.message||`API ${sonRes.status}`))}
         const sonData=await sonRes.json();const sonText=anthropicText(sonData);if(!sonText)throw new Error("Sonnet returned empty response");
         const cleanTuple=sonText.trim().replace(/^```(?:python)?\s*/i,'').replace(/\s*```\s*$/,'').trim();
@@ -1661,7 +1731,7 @@ ${VIBES.map(v=>`- ${v}`).join("\n")}`;
         generateBookSummary(truncated);
       }catch(e){setError("Gemini error: "+e.message);setLoading(false);setLoadingStatus("")}
     }
-  },[apiKey,anthropicKey,claudeModel,model,pdfText,selectedVibe,customVibe,selectedBook,useGeminiFallback,letClaudeChoose,geminiRetryFetch,callSonnetScene,tuplesArrayToRaw]);
+  },[apiKey,claudeKey,claudeModel,model,pdfText,selectedVibe,customVibe,selectedBook,useGeminiFallback,letClaudeChoose,geminiRetryFetch,callSonnetScene,tuplesArrayToRaw]);
 
   // Auto-scan tropes when a book is selected (skips if cached or no Claude key)
   const scanInFlightFor=useRef(null);
@@ -1669,7 +1739,7 @@ ${VIBES.map(v=>`- ${v}`).join("\n")}`;
     if(!selectedBook)return;
     if(selectedBook.tropeScan){setBookScan(selectedBook.tropeScan);return}
     if(bookScan)return; // already have a scan for the current selection
-    if(!anthropicKey.trim())return; // scan needs Claude; silently skip if key not yet entered
+    if(!claudeKey.trim())return; // scan needs Claude; silently skip if key not yet entered
     if(scanInFlightFor.current===selectedBook.id)return; // a scan for this book is already running
     const bookId=selectedBook.id;
     const bookText=selectedBook.pdfText;
@@ -1686,7 +1756,7 @@ ${VIBES.map(v=>`- ${v}`).join("\n")}`;
       }catch(e){setScanError(e.message)}
       finally{setScanning(false);if(scanInFlightFor.current===bookId)scanInFlightFor.current=null}
     })();
-  },[selectedBook,bookScan,anthropicKey,scanBookTropes]);
+  },[selectedBook,bookScan,claudeKey,scanBookTropes]);
 
   // Generate a character/relationship summary from Gemini for Hook Forge context
   const generateBookSummary=useCallback(async(bookText)=>{
@@ -1767,7 +1837,7 @@ ${bookText.substring(0,200000)}`}]}],generationConfig:{temperature:0.3,maxOutput
 
   const sendChat=useCallback(async()=>{
     const msg=chatInput.trim();
-    if(!msg||!anthropicKey.trim())return;
+    if(!msg||!claudeKey.trim())return;
     setChatInput("");
     const userMsg={role:"user",text:msg,ts:Date.now()};
     setChatMessages(prev=>[...prev,userMsg]);
@@ -1802,7 +1872,7 @@ ${bookText.substring(0,200000)}`}]}],generationConfig:{temperature:0.3,maxOutput
     }
 
     try{
-      const res=await fetch("https://api.anthropic.com/v1/messages",{
+      const res=await claudeFetch("https://api.anthropic.com/v1/messages",{
         method:"POST",headers:ANTHROPIC_HEADERS,
         body:JSON.stringify({model:claudeModel,max_tokens:4096,system:systemCtx,messages})
       });
@@ -1814,16 +1884,16 @@ ${bookText.substring(0,200000)}`}]}],generationConfig:{temperature:0.3,maxOutput
       setChatMessages(prev=>[...prev,{role:"assistant",text:"Error: "+e.message,ts:Date.now(),isError:true}]);
     }
     setChatLoading(false);
-  },[chatInput,anthropicKey,claudeModel,chatMessages,chatContextMode,pdfText,tupleRaw,author,selectedVibe,customVibe,hook,caption,context,ANTHROPIC_HEADERS,anthropicText]);
+  },[chatInput,claudeKey,claudeModel,chatMessages,chatContextMode,pdfText,tupleRaw,author,selectedVibe,customVibe,hook,caption,context,ANTHROPIC_HEADERS,anthropicText]);
 
   // === HOOK FORGE: Generate 5 hook variants using Anthropic ===
   const generateHookVariants=useCallback(async()=>{
-    if(!anthropicKey.trim()){setHookForgeError("Add your Anthropic API key on the Generate tab to use Hook Forge.");return}
+    if(!claudeKey.trim()){setHookForgeError("Add your Anthropic API key on the Generate tab to use Hook Forge.");return}
     const excerptText=tupleRaw?parseTupleData(tupleRaw).map(e=>e.text).join(' '):'';
     if(!excerptText&&!context&&!hook){setHookForgeError("Generate an excerpt first.");return}
     setHookForgeLoading(true);setHookForgeError("");setHookVariants([]);setHookForgeOpen(true);
     try{
-      const res=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":anthropicKey.trim(),"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:claudeModel,max_tokens:2048,output_config:{effort},messages:[{role:"user",content:`You write hooks for BookTok romance slideshows. A hook is text overlaid on a moody photo — it must make someone STOP scrolling in under 2 seconds and NEED to swipe.
+      const res=await claudeFetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":anthropicKey.trim(),"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:claudeModel,max_tokens:2048,output_config:{effort},messages:[{role:"user",content:`You write hooks for BookTok romance slideshows. A hook is text overlaid on a moody photo — it must make someone STOP scrolling in under 2 seconds and NEED to swipe.
 
 THIS SCENE:
 - Hook so far: ${hook}
@@ -1897,16 +1967,16 @@ JSON only. No markdown, no backticks.
       else throw new Error("Unexpected response format");
     }catch(e){setHookForgeError("Hook Forge failed: "+e.message)}
     setHookForgeLoading(false);
-  },[anthropicKey,claudeModel,effort,hook,context,tupleRaw,bookSummary]);
+  },[claudeKey,claudeModel,effort,hook,context,tupleRaw,bookSummary]);
 
   // === CAPTION BUILDER: Auto-detect tropes and build caption ===
   const detectTropesAndBuildCaption=useCallback(async()=>{
-    if(!anthropicKey.trim()){return}
+    if(!claudeKey.trim()){return}
     const excerptText=tupleRaw?parseTupleData(tupleRaw).map(e=>e.text).join(' '):'';
     if(!excerptText&&!context)return;
     setCaptionGenLoading(true);
     try{
-      const res=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":anthropicKey.trim(),"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:claudeModel,max_tokens:1024,output_config:{effort},messages:[{role:"user",content:`Analyze this romance book excerpt and identify the tropes present.
+      const res=await claudeFetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":anthropicKey.trim(),"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:claudeModel,max_tokens:1024,output_config:{effort},messages:[{role:"user",content:`Analyze this romance book excerpt and identify the tropes present.
 
 Scene context: ${context}
 Current hook: ${hook}
@@ -1942,7 +2012,7 @@ No markdown, no backticks.
       }
     }catch(e){console.error("Caption builder error:",e)}
     setCaptionGenLoading(false);
-  },[anthropicKey,claudeModel,effort,hook,context,tupleRaw,author,mysteryMode]);
+  },[claudeKey,claudeModel,effort,hook,context,tupleRaw,author,mysteryMode]);
 
   // Rebuild caption when mystery mode toggles
   useEffect(()=>{
@@ -1963,12 +2033,12 @@ No markdown, no backticks.
 
   // === EXCERPT SWAP: Format raw text into tuples and regenerate hook/reaction/caption ===
   const formatAndRegenerate=useCallback(async()=>{
-    if(!anthropicKey.trim()){setSwapError("Add your Anthropic API key on the Generate tab.");return}
+    if(!claudeKey.trim()){setSwapError("Add your Anthropic API key on the Generate tab.");return}
     if(!swapText.trim()){setSwapError("Paste or edit the excerpt text first.");return}
     setSwapLoading(true);setSwapError("");
     try{
       // Step 1: Format tuples
-      const sonRes=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":anthropicKey.trim(),"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:claudeModel,max_tokens:16000,output_config:{effort},messages:[{role:"user",content:`${SONNET_TUPLE_PROMPT}\n\nHere is the excerpt to format:\n\n${swapText.trim()}`}]})});
+      const sonRes=await claudeFetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":anthropicKey.trim(),"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:claudeModel,max_tokens:16000,output_config:{effort},messages:[{role:"user",content:`${SONNET_TUPLE_PROMPT}\n\nHere is the excerpt to format:\n\n${swapText.trim()}`}]})});
       if(!sonRes.ok){const e=await sonRes.json().catch(()=>({}));throw new Error("Tuple formatting: "+(e?.error?.message||`API ${sonRes.status}`))}
       const sonData=await sonRes.json();const sonText=anthropicText(sonData);if(!sonText)throw new Error("Tuple formatting returned empty");
       const cleanTuple=sonText.trim().replace(/^```(?:python)?\s*/i,'').replace(/\s*```\s*$/,'').trim();
@@ -1978,7 +2048,7 @@ No markdown, no backticks.
 
       // Step 2: Regenerate hook, reaction, caption
       const excerptPlain=swapText.trim().substring(0,800);
-      const regenRes=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":anthropicKey.trim(),"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:claudeModel,max_tokens:1024,output_config:{effort},messages:[{role:"user",content:`You are a BookTok strategist. Based on this new excerpt from a romance book, generate post assets.
+      const regenRes=await claudeFetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":anthropicKey.trim(),"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:claudeModel,max_tokens:1024,output_config:{effort},messages:[{role:"user",content:`You are a BookTok strategist. Based on this new excerpt from a romance book, generate post assets.
 
 Book: ${author||"Unknown"}
 Scene context: ${context}
@@ -2009,7 +2079,7 @@ No markdown, no backticks.
       setSwapOpen(false);
     }catch(e){setSwapError(e.message)}
     setSwapLoading(false);
-  },[anthropicKey,claudeModel,effort,swapText,author,context,mysteryMode,bookSummary,autoRender]);
+  },[claudeKey,claudeModel,effort,swapText,author,context,mysteryMode,bookSummary,autoRender]);
 
   const tabStyle=(t)=>({padding:"8px 18px",fontSize:"12px",fontWeight:600,cursor:"pointer",border:"none",borderBottom:activeTab===t?"2px solid #e85d3a":"2px solid transparent",backgroundColor:"transparent",color:activeTab===t?"#1a1815":"#a09a93",fontFamily:UI_FONT,transition:"all 0.15s",letterSpacing:"0.3px"});
   const catTabStyle=(id)=>({padding:"6px 14px",fontSize:"12px",fontWeight:500,cursor:"pointer",border:"1px solid",borderColor:activeCatId===id?"#e85d3a":"#e8e6e1",borderRadius:"20px",backgroundColor:activeCatId===id?"#fef0ec":"transparent",color:activeCatId===id?"#e85d3a":"#a09a93",fontFamily:UI_FONT,transition:"all 0.15s",whiteSpace:"nowrap"});
@@ -2111,15 +2181,35 @@ No markdown, no backticks.
                   </div>
                 </div>
                 <div>
+                  <label style={ST.label}>Text Model <span style={{textTransform:"none",color:"#c4bfb8"}}>(scene, hook, caption, tuples)</span></label>
+                  <div style={{display:"flex",gap:"6px"}}>
+                    {[["Claude (Anthropic API)","claude"],["Gemini via my gateway","gateway"]].map(([l,v])=>(
+                      <button key={v} onClick={()=>setTextProvider(v)} style={{...ST.btn,flex:1,padding:"8px 10px",fontSize:"11px",borderRadius:"8px",backgroundColor:textProvider===v?"#fff":"transparent",color:textProvider===v?"#1a1815":"#a09a93",border:`1px solid ${textProvider===v?"#1a1815":"#e8e6e1"}`,transition:"all 0.15s"}}>{l}</button>
+                    ))}
+                  </div>
+                  {textProvider==="gateway"&&(
+                    <div style={{display:"flex",flexDirection:"column",gap:"8px",marginTop:"10px"}}>
+                      <input value={gwBase} onChange={e=>setGwBase(e.target.value)} placeholder="http://127.0.0.1:2048/v1beta" style={ST.input} />
+                      <input type="password" value={gwKey} onChange={e=>setGwKey(e.target.value)} placeholder="Gateway API key" autoComplete="off" style={ST.input} />
+                      <input value={gwModel} onChange={e=>setGwModel(e.target.value)} placeholder="gemini-4-neon" style={ST.input} />
+                      <div style={{display:"flex",alignItems:"center",gap:"10px"}}>
+                        <button onClick={async()=>{setGwTest("Testing…");try{const r=await claudeFetch("https://api.anthropic.com/v1/messages",{method:"POST",body:JSON.stringify({max_tokens:64,messages:[{role:"user",content:"Reply with just: ok"}]})});const d=await r.json();setGwTest(r.ok?("Connected ✓ "+gwModel+" said: "+String((d.content&&d.content[0]&&d.content[0].text)||"").trim().slice(0,40)):("Error: "+((d.error&&d.error.message)||r.status)))}catch(e){setGwTest("Error: "+e.message)}}} style={{...ST.btn,padding:"7px 12px",fontSize:"11px",borderRadius:"8px",border:"1px solid #e8e6e1",backgroundColor:"#fff",color:"#1a1815"}}>Test connection</button>
+                        <span style={{fontSize:"11px",color:"#a09a93",fontFamily:UI_FONT}}>{gwTest}</span>
+                      </div>
+                      <div style={{fontSize:"11px",color:"#a09a93",fontFamily:UI_FONT,lineHeight:1.5}}>Same gateway and key as BookTok Studio’s ⚙️ AI settings. Effort below sets the model’s thinking level. Works on this Mac only.</div>
+                    </div>
+                  )}
+                </div>
+                {textProvider==="claude"&&<div>
                   <label style={ST.label}>Claude Model <span style={{textTransform:"none",color:"#c4bfb8"}}>(scene, hook, caption, tuples)</span></label>
                   <select value={claudeModel} onChange={e=>setClaudeModel(e.target.value)} style={{...ST.input,cursor:"pointer",appearance:"auto",fontFamily:"'DM Sans', sans-serif",fontSize:"13px"}}>
                     {CLAUDE_MODELS.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}
                   </select>
-                </div>
+                </div>}
                 <div>
                   <label style={ST.label}>Effort <span style={{textTransform:"none",color:"#c4bfb8"}}>(higher = deeper reasoning, slower &amp; pricier)</span></label>
                   <select value={effort} onChange={e=>setEffort(e.target.value)} style={{...ST.input,cursor:"pointer",appearance:"auto",fontFamily:"'DM Sans', sans-serif",fontSize:"13px"}}>
-                    {(EFFORT_BY_MODEL[claudeModel]||["high"]).map(lv=><option key={lv} value={lv}>{lv.charAt(0).toUpperCase()+lv.slice(1)}{lv==="high"?" (default)":""}</option>)}
+                    {(textProvider==="gateway"?["low","medium","high"]:(EFFORT_BY_MODEL[claudeModel]||["high"])).map(lv=><option key={lv} value={lv}>{lv.charAt(0).toUpperCase()+lv.slice(1)}{lv==="high"?" (default)":""}</option>)}
                   </select>
                 </div>
               </div>
@@ -2151,15 +2241,15 @@ No markdown, no backticks.
               </div>
 
               {/* Mode indicator */}
-              {(()=>{const gem=useGeminiFallback&&apiKey.trim();const ready=gem||anthropicKey.trim();return(
+              {(()=>{const gem=useGeminiFallback&&apiKey.trim();const ready=gem||claudeKey.trim();return(
               <div style={{marginBottom:"24px",padding:"10px 14px",borderRadius:"8px",backgroundColor:ready?"#edf7f1":"#faf9f7",border:`1px solid ${ready?"#c3e6cb":"#e8e6e1"}`,display:"flex",alignItems:"center",gap:"10px"}}>
                 <div style={{width:"8px",height:"8px",borderRadius:"50%",backgroundColor:ready?"#2da562":"#c4bfb8"}} />
                 <span style={{fontSize:"11px",color:ready?"#2da562":"#a09a93"}}>
-                  {gem?"Fallback: Gemini finds scenes → Claude formats tuples":anthropicKey.trim()?"Claude Mode: Claude reads the book, finds the scene & formats tuples":"Add your Claude API key to begin"}
+                  {gem?"Fallback: Gemini finds scenes → Claude formats tuples":claudeKey.trim()?(textProvider==="gateway"?`Gateway Mode: ${gwModel} reads the book, finds the scene & formats tuples`:"Claude Mode: Claude reads the book, finds the scene & formats tuples"):"Add your Claude API key to begin"}
                 </span>
               </div>);})()}
 
-              {(()=>{const ready=(useGeminiFallback&&apiKey.trim())||anthropicKey.trim();return(
+              {(()=>{const ready=(useGeminiFallback&&apiKey.trim())||claudeKey.trim();return(
               <button onClick={()=>setWizardStep(2)} disabled={!ready} style={{...ST.btn,width:"100%",padding:"14px",backgroundColor:!ready?"#f0eeea":"#e85d3a",color:!ready?"#a09a93":"#fff",fontSize:"14px",borderRadius:"10px"}}>
                 Continue →
               </button>);})()}
@@ -2491,7 +2581,7 @@ No markdown, no backticks.
                 <div style={{display:"flex",alignItems:"center",gap:"8px"}}>
                   <label style={{...ST.label,marginBottom:0}}>Caption</label>
                   <button onClick={()=>setMysteryMode(!mysteryMode)} style={{padding:"2px 8px",fontSize:"9px",borderRadius:"10px",border:"1px solid",cursor:"pointer",fontFamily:"'DM Sans', sans-serif",borderColor:mysteryMode?"#d946a8":"#e8e6e1",backgroundColor:mysteryMode?"#fdf0fa":"transparent",color:mysteryMode?"#d946a8":"#a09a93",transition:"all 0.15s"}} title="Mystery mode hides the book title to drive comments">{mysteryMode?"🔮 Mystery Mode":"📖 Normal Mode"}</button>
-                  {anthropicKey.trim()&&(
+                  {claudeKey.trim()&&(
                     <button onClick={detectTropesAndBuildCaption} disabled={captionGenLoading} style={{padding:"2px 8px",fontSize:"9px",borderRadius:"10px",border:"1px solid #e8ddb0",cursor:"pointer",fontFamily:"'DM Sans', sans-serif",backgroundColor:captionGenLoading?"#f0eeea":"#faf6e6",color:captionGenLoading?"#a09a93":"#8b7020",transition:"all 0.15s"}}>{captionGenLoading?"Detecting...":"Auto-detect Tropes"}</button>
                   )}
                 </div>
@@ -2611,8 +2701,8 @@ No markdown, no backticks.
 
               {/* Input */}
               <div style={{padding:"10px 24px 14px",borderTop:"1px solid #f0eeea",display:"flex",gap:"8px",flexShrink:0}}>
-                <input ref={chatInputRef} value={chatInput} onChange={e=>setChatInput(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendChat()}}} placeholder={anthropicKey?"Ask about this scene...":"Enter your Anthropic API key on the Generate tab first"} disabled={!anthropicKey.trim()} style={{...ST.input,flex:1,fontSize:"13px",padding:"10px 14px",backgroundColor:"#fff",borderColor:"#e8e6e1"}} />
-                <button onClick={sendChat} disabled={chatLoading||!chatInput.trim()||!anthropicKey.trim()} style={{...ST.btn,padding:"10px 20px",backgroundColor:chatLoading||!chatInput.trim()||!anthropicKey.trim()?"#f0eeea":"#e85d3a",color:chatLoading||!chatInput.trim()||!anthropicKey.trim()?"#a09a93":"#fff",fontSize:"13px",whiteSpace:"nowrap"}}>Send</button>
+                <input ref={chatInputRef} value={chatInput} onChange={e=>setChatInput(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendChat()}}} placeholder={claudeKey?"Ask about this scene...":"Enter your Anthropic API key on the Generate tab first"} disabled={!claudeKey.trim()} style={{...ST.input,flex:1,fontSize:"13px",padding:"10px 14px",backgroundColor:"#fff",borderColor:"#e8e6e1"}} />
+                <button onClick={sendChat} disabled={chatLoading||!chatInput.trim()||!claudeKey.trim()} style={{...ST.btn,padding:"10px 20px",backgroundColor:chatLoading||!chatInput.trim()||!claudeKey.trim()?"#f0eeea":"#e85d3a",color:chatLoading||!chatInput.trim()||!claudeKey.trim()?"#a09a93":"#fff",fontSize:"13px",whiteSpace:"nowrap"}}>Send</button>
               </div>
             </div>
           )}
