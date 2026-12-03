@@ -1902,9 +1902,11 @@ No markdown, no backticks.
 
               <div style={{...ST.card,display:"flex",flexDirection:"column",gap:"16px",marginBottom:"16px"}}>
                 <div>
+                  {textProvider==="claude"&&<>
                   <label style={ST.label}>Claude API Key</label>
                   <input type="password" value={anthropicKey} onChange={e=>setAnthropicKey(e.target.value)} placeholder="Paste your Anthropic API key" style={{...ST.input,fontFamily:"'DM Sans', sans-serif",fontSize:"13px"}} />
-                  <div style={{marginTop:"7px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  </>}
+                  <div style={{marginTop:textProvider==="claude"?"7px":0,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                     <label style={{display:"flex",alignItems:"center",gap:"7px",cursor:"pointer",fontSize:"11px",color:"#a09a93",fontFamily:UI_FONT}}>
                       <input type="checkbox" checked={rememberKeys} onChange={e=>setRememberKeys(e.target.checked)} style={{cursor:"pointer"}} />
                       Remember keys on this device
