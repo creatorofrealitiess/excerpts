@@ -663,16 +663,18 @@ function renderKindle(canvas, groups, scale, fontName, fontSize, opts) {
   // MX both scaled with fontSize, which meant every metric moved together — the output was
   // just a uniformly scaled copy, so the type never changed size relative to the page.
   // Now only the type scales: a larger font means fewer words per line and a taller image.
-  const baseW = 540;
+  // Page width (Standard 540 / Slim 440 / Extra slim 360) and Tight margins
+  // give the tall, narrow excerpt cards used on some posts.
+  const baseW = O.pageW || 540;
   const CW = baseW * S;
-  const MX = 20 * S;
+  const MX = (O.tight ? 10 : 20) * S;
   const MTW = CW - MX * 2;
   const FS = fontSize * S;
   const LH = Math.round(FS * 1.55);
   const PG = Math.round(FS * 0.15);
   const IND = Math.round(FS * 1.2);
-  const TM = 10 * S;
-  const BM = 10 * S;
+  const TM = (O.tight ? 5 : 10) * S;
+  const BM = (O.tight ? 5 : 10) * S;
   // Highlight band padding, above and below the type. Proportional to font size so the band
   // keeps the same visual weight at any size — previously these were fixed pixel values, so
   // a large font got a proportionally thin band and a small font a fat one.
@@ -1174,9 +1176,11 @@ function BookTokApp(){
   const[excAspect,setExcAspect]=useState(()=>{try{const v=localStorage.getItem("pm_exc_aspect");return ASPECTS.some(a=>a.id===v)?v:"auto"}catch(e){return "auto"}});
   const[excRounded,setExcRounded]=useState(()=>{try{return localStorage.getItem("pm_exc_rounded")!=="0"}catch(e){return true}});
   const[excPerLine,setExcPerLine]=useState(()=>{try{return localStorage.getItem("pm_exc_perline")==="1"}catch(e){return false}});
+  const[excPageW,setExcPageW]=useState(()=>{try{const v=parseInt(localStorage.getItem("pm_exc_pagew"),10);return [540,440,360].includes(v)?v:540}catch(e){return 540}});
+  const[excTight,setExcTight]=useState(()=>{try{return localStorage.getItem("pm_exc_tight")==="1"}catch(e){return false}});
   const excAspectRatio=useMemo(()=>{const a=ASPECTS.find(x=>x.id===excAspect);return a?a.r:null},[excAspect]);
-  const excRenderOpts=useMemo(()=>({theme:excTheme,aspect:excAspectRatio,rounded:excRounded,perLine:excPerLine}),[excTheme,excAspectRatio,excRounded,excPerLine]);
-  useEffect(()=>{try{localStorage.setItem("pm_exc_theme",excTheme);localStorage.setItem("pm_exc_aspect",excAspect);localStorage.setItem("pm_exc_rounded",excRounded?"1":"0");localStorage.setItem("pm_exc_perline",excPerLine?"1":"0")}catch(e){}},[excTheme,excAspect,excRounded,excPerLine]);
+  const excRenderOpts=useMemo(()=>({theme:excTheme,aspect:excAspectRatio,rounded:excRounded,perLine:excPerLine,pageW:excPageW,tight:excTight}),[excTheme,excAspectRatio,excRounded,excPerLine,excPageW,excTight]);
+  useEffect(()=>{try{localStorage.setItem("pm_exc_theme",excTheme);localStorage.setItem("pm_exc_aspect",excAspect);localStorage.setItem("pm_exc_rounded",excRounded?"1":"0");localStorage.setItem("pm_exc_perline",excPerLine?"1":"0");localStorage.setItem("pm_exc_pagew",String(excPageW));localStorage.setItem("pm_exc_tight",excTight?"1":"0")}catch(e){}},[excTheme,excAspect,excRounded,excPerLine,excPageW,excTight]);
   useEffect(()=>{try{localStorage.setItem("pm_font_name",fontName)}catch(e){}},[fontName]);
   const[customFontName,setCustomFontName]=useState("");
   const[fontOk,setFontOk]=useState(true);
@@ -2378,6 +2382,22 @@ No markdown, no backticks.
               <div style={{display:"flex",gap:"6px"}}>
                 {[["Continuous",false],["Per Line",true]].map(([l,v])=>(
                   <button key={l} onClick={()=>setExcPerLine(v)} style={{...ST.btn,flex:1,padding:"8px 10px",fontSize:"11px",borderRadius:"8px",backgroundColor:excPerLine===v?"#fff":"transparent",color:excPerLine===v?"#1a1815":"#a09a93",border:`1px solid ${excPerLine===v?"#1a1815":"#e8e6e1"}`,transition:"all 0.15s"}}>{l}</button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label style={ST.label}>Page Width</label>
+              <div style={{display:"flex",gap:"6px"}}>
+                {[["Standard",540],["Slim",440],["Extra slim",360]].map(([l,v])=>(
+                  <button key={l} onClick={()=>setExcPageW(v)} style={{...ST.btn,flex:1,padding:"8px 10px",fontSize:"11px",borderRadius:"8px",backgroundColor:excPageW===v?"#fff":"transparent",color:excPageW===v?"#1a1815":"#a09a93",border:`1px solid ${excPageW===v?"#1a1815":"#e8e6e1"}`,transition:"all 0.15s"}}>{l}</button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label style={ST.label}>Margins</label>
+              <div style={{display:"flex",gap:"6px"}}>
+                {[["Normal",false],["Tight",true]].map(([l,v])=>(
+                  <button key={l} onClick={()=>setExcTight(v)} style={{...ST.btn,flex:1,padding:"8px 10px",fontSize:"11px",borderRadius:"8px",backgroundColor:excTight===v?"#fff":"transparent",color:excTight===v?"#1a1815":"#a09a93",border:`1px solid ${excTight===v?"#1a1815":"#e8e6e1"}`,transition:"all 0.15s"}}>{l}</button>
                 ))}
               </div>
             </div>
