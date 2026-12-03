@@ -1167,6 +1167,8 @@ async function claudeFetch(url,opts){
     delete req.generationConfig.thinkingConfig;res=await send(req);
     if(res.netErr)return reply(502,{error:{message:"Couldn't reach the gateway"}});
   }
+  const isBusy=x=>x&&x.r&&!x.r.ok&&([429,500,502,503,504].includes(x.r.status)||/high demand|overloaded|unavailable|try again/i.test((x.j.error&&x.j.error.message)||""));
+  for(const wait of [3000,8000,15000,25000]){if(!isBusy(res))break;await new Promise(z=>setTimeout(z,wait));res=await send(req);if(res.netErr)return reply(502,{error:{message:"Couldn't reach the gateway"}});}
   if(!res.r.ok)return reply(res.r.status,{error:{message:(res.j.error&&res.j.error.message)||`Gateway error ${res.r.status}`}});
   const cand=(res.j.candidates||[])[0]||{};
   const text=((cand.content&&cand.content.parts)||[]).filter(p=>!p.thought&&typeof p.text==="string").map(p=>p.text).join("");
