@@ -1063,11 +1063,18 @@ function BookTokApp(){
   const[books,setBooks]=useState([]);
   const[booksLoading,setBooksLoading]=useState(true);
   const[selectedBook,setSelectedBook]=useState(null);
+  const[pulledOpen,setPulledOpen]=useState(false);
+  // Excerpts already pulled from the selected book (kept on the book record, so they survive reloads)
+  const pulled=useMemo(()=>((selectedBook&&books.find(b=>b.id===selectedBook.id))||{}).pulled||[],[books,selectedBook]);
+  const savePulled=useCallback(async(bookId,list)=>{
+    setBooks(prev=>prev.map(b=>b.id===bookId?{...b,pulled:list}:b));
+    try{const all=await dbGetBooks();const target=all.find(b=>b.id===bookId);if(target)await dbPutBook({...target,pulled:list})}catch(e){console.warn("Couldn't save pulled list",e)}
+  },[]);
   const[bookScan,setBookScan]=useState(null); // {trope:{strength,reason}} for selected book
   const[scanning,setScanning]=useState(false);
   const[scanError,setScanError]=useState("");
   const[letClaudeChoose,setLetClaudeChoose]=useState(false);
-  const APP_VERSION="v29";
+  const APP_VERSION="v30";
   // How much book text gets sent to Claude. Used by BOTH scene generation and chat —
   // they must match, or chat can't see scenes the generator found deeper in the book.
   // Sonnet 5 has a 1M-token context; ~900k chars is roughly 250k tokens, well within it.
@@ -1354,15 +1361,16 @@ function BookTokApp(){
     return data?.content?.[0]?.text||"";
   },[]);
 
-  const callSonnetScene=useCallback(async(vibe,bookText,chooseMode=false)=>{
+  const callSonnetScene=useCallback(async(vibe,bookText,chooseMode=false,avoid=[])=>{
     const ai=aiName();
     setLoadingStatus(chooseMode?`${ai}: Finding the strongest scene...`:`${ai}: Reading book & finding scene...`);
     const vibeInstruction=chooseMode
       ? `Find the SINGLE strongest BookTok moment in this book — the scene most likely to stop a scroll and drive saves — regardless of which trope it fits. Then, in the JSON, add a "chosen_trope" key naming the trope it best represents (a short phrase).`
       : `Vibe/Trope to find: ${vibe}`;
+    const avoidNote=avoid.length?`\n\nALREADY PULLED FROM THIS BOOK — these scenes have been used for earlier posts. Do NOT return any of them again, and do not return an overlapping or neighbouring passage from the same scene. Choose a clearly DIFFERENT moment (a different exchange, ideally a different chapter) that still fits${chooseMode?"":" the vibe"}. If the book truly has no other good scene for it, pick the best remaining one anyway.\n`+avoid.slice(-25).map((x,i)=>`${i+1}. [${x.trope||"scene"}] ${String(x.context||"").slice(0,180)}${x.firstLine?` | Excerpt starts: "${String(x.firstLine).slice(0,120)}"`:""}`).join("\n"):"";
     const EFFORT_FALLBACK={xhigh:"high",max:"high",high:"medium",medium:"low",low:"low"};
     async function sceneCall(eff){
-      return await claudeFetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:ANTHROPIC_HEADERS,body:JSON.stringify({model:claudeModel,max_tokens:16000,output_config:{effort:eff},system:buildCachedBookBlocks(bookText),messages:[{role:"user",content:`${SONNET_SCENE_PROMPT}\n\n${vibeInstruction}`}]})});
+      return await claudeFetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:ANTHROPIC_HEADERS,body:JSON.stringify({model:claudeModel,max_tokens:16000,output_config:{effort:eff},system:buildCachedBookBlocks(bookText),messages:[{role:"user",content:`${SONNET_SCENE_PROMPT}\n\n${vibeInstruction}${avoidNote}`}]})});
     }
     let res=await sceneCall(effort);
     if(!res.ok){const e=await res.json().catch(()=>({}));throw new Error(ai+": "+(e?.error?.message||`API ${res.status}`))}
@@ -1441,7 +1449,7 @@ ${VIBES.map(v=>`- ${v}`).join("\n")}`;
     {
       // One call reads the book, picks the scene, returns tuples (Claude, or Gemini via the gateway)
       try{
-        const obj=await callSonnetScene(vibe,pdfText,chooseMode);
+        const obj=await callSonnetScene(vibe,pdfText,chooseMode,pulled);
         // Non-blocking drift check: does the stated first line match the actual first tuple of dialogue/text?
         if(obj.excerpt_first_line&&Array.isArray(obj.tuples)&&obj.tuples[0]){
           const stated=String(obj.excerpt_first_line).toLowerCase().replace(/[^a-z0-9 ]/g,'').trim();
@@ -1456,13 +1464,17 @@ ${VIBES.map(v=>`- ${v}`).join("\n")}`;
         const rawTuple=tuplesArrayToRaw(obj.tuples);
         const fixedTuple=autoFixFlowTags(rawTuple);
         setTupleRaw(fixedTuple);
+        if(selectedBook){
+          const first=Array.isArray(obj.tuples)&&obj.tuples[0]?String(obj.tuples[0][0]||""):"";
+          savePulled(selectedBook.id,[...pulled,{id:"pl_"+Date.now(),at:Date.now(),trope:(chooseMode?obj.chosen_trope:vibe)||"Best scene",hook:obj.hook||"",caption:obj.caption||"",context:obj.context||"",firstLine:first.slice(0,200),tupleRaw:fixedTuple}]);
+        }
         setStep("results");setActiveTab("excerpt");setLoading(false);setLoadingStatus("");
         if(fixedTuple)setTimeout(()=>autoRender(fixedTuple),300);
         generateBookSummary(truncated);
       }catch(e){setError(e.message);setLoading(false);setLoadingStatus("")}
 
     }
-  },[claudeKey,textProvider,pdfText,selectedVibe,customVibe,selectedBook,letClaudeChoose,callSonnetScene,tuplesArrayToRaw]);
+  },[claudeKey,textProvider,pdfText,selectedVibe,customVibe,selectedBook,letClaudeChoose,callSonnetScene,tuplesArrayToRaw,pulled,savePulled]);
 
   // Auto-scan tropes when a book is selected (skips if cached or no Claude key)
   const scanInFlightFor=useRef(null);
@@ -2111,12 +2123,43 @@ No markdown, no backticks.
                     <button key={v} title={sc?sc.reason:""} onClick={()=>{setSelectedVibe(v);setCustomVibe("");setLetClaudeChoose(false)}} style={{padding:"8px 12px",borderRadius:"20px",fontSize:"12px",border:isSel?"1px solid #e85d3a":strong?"1px solid #bfe3cd":"1px solid #e8e6e1",backgroundColor:isSel?"#fef0ec":strong?"#f3faf5":"#fff",color:isSel?"#e85d3a":weak?"#c4bfb8":"#6b6660",cursor:"pointer",transition:"all 0.15s",fontFamily:UI_FONT,opacity:weak?0.7:1,display:"inline-flex",alignItems:"center",gap:"6px"}}>
                       {dot&&<span style={{width:"6px",height:"6px",borderRadius:"50%",backgroundColor:dot,flexShrink:0}} />}
                       {v}
+                      {(()=>{const n=pulled.filter(x=>x.trope===v).length;return n?<span title={`${n} already pulled for this trope`} style={{fontSize:"10px",fontWeight:700,padding:"1px 6px",borderRadius:"10px",backgroundColor:"#eef0fe",color:"#4338ca"}}>{n} pulled</span>:null})()}
                     </button>)
                   })}
                 </div>
                 {bookScan&&<p style={{fontSize:"10px",color:"#c4bfb8",fontFamily:UI_FONT,margin:"0 0 12px 2px"}}>● strong  ● present  ● weak — based on a scan of this book. Hover a trope for why.</p>}
                 <input value={customVibe} onChange={e=>{setCustomVibe(e.target.value);if(e.target.value){setSelectedVibe("");setLetClaudeChoose(false)}}} placeholder="Or type a custom vibe..." style={{...ST.input,fontSize:"13px"}} />
               </div>
+
+              {/* Already pulled from this book */}
+              {pulled.length>0&&(
+                <div style={{marginBottom:"20px",border:"1px solid #e8e6e1",borderRadius:"10px",backgroundColor:"#fff"}}>
+                  <button onClick={()=>setPulledOpen(o=>!o)} style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"space-between",gap:"8px",padding:"12px 14px",background:"none",border:"none",cursor:"pointer",fontFamily:UI_FONT,textAlign:"left"}}>
+                    <span style={{fontSize:"13px",fontWeight:600,color:"#1a1815"}}>Already pulled from this book <span style={{fontSize:"11px",fontWeight:700,padding:"1px 7px",borderRadius:"10px",backgroundColor:"#eef0fe",color:"#4338ca",marginLeft:"4px"}}>{pulled.length}</span></span>
+                    <span style={{fontSize:"11px",color:"#a09a93"}}>{pulledOpen?"Hide ▲":"Show ▼"}</span>
+                  </button>
+                  <p style={{fontSize:"11px",color:"#a09a93",fontFamily:UI_FONT,margin:"0 14px 10px"}}>{AI} skips these when it looks for a new scene. "Put back" lets a scene be picked again.</p>
+                  {pulledOpen&&(
+                    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(230px,1fr))",gap:"10px",padding:"0 14px 14px"}}>
+                      {pulled.slice().reverse().map(x=>(
+                        <div key={x.id} style={{border:"1px solid #e8e6e1",borderRadius:"10px",padding:"11px",display:"flex",flexDirection:"column",gap:"6px",backgroundColor:"#faf9f7"}}>
+                          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:"6px"}}>
+                            <span style={{fontSize:"10px",fontWeight:700,padding:"2px 8px",borderRadius:"10px",backgroundColor:"#fef0ec",color:"#c2410c",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{x.trope}</span>
+                            <span style={{fontSize:"10px",color:"#a09a93",whiteSpace:"nowrap"}}>{new Date(x.at).toLocaleDateString(undefined,{month:"short",day:"numeric"})}</span>
+                          </div>
+                          {x.hook&&<div style={{fontSize:"12px",fontWeight:600,color:"#1a1815",lineHeight:1.35}}>{x.hook}</div>}
+                          {x.context&&<div style={{fontSize:"11px",color:"#6b6660",lineHeight:1.4,display:"-webkit-box",WebkitLineClamp:3,WebkitBoxOrient:"vertical",overflow:"hidden"}}>{x.context}</div>}
+                          {x.firstLine&&<div style={{fontSize:"11px",color:"#a09a93",fontStyle:"italic",lineHeight:1.4,display:"-webkit-box",WebkitLineClamp:2,WebkitBoxOrient:"vertical",overflow:"hidden"}}>"{x.firstLine}"</div>}
+                          <div style={{display:"flex",gap:"6px",marginTop:"auto"}}>
+                            <button onClick={()=>{setHook(x.hook||"");const sc=splitReactionFromCaption(x.caption||"");setReaction(sc.reaction);setCaption(sc.caption);setContext(x.context||"");setSelectedVibe(VIBES.includes(x.trope)?x.trope:"");setLetClaudeChoose(false);setTupleRaw(x.tupleRaw||"");setStep("results");setActiveTab("excerpt");if(x.tupleRaw)setTimeout(()=>autoRender(x.tupleRaw),300)}} style={{...ST.btn,flex:1,padding:"7px",fontSize:"11px",borderRadius:"7px",backgroundColor:"#1a1815",color:"#fff",border:"none"}}>Open</button>
+                            <button onClick={()=>{if(confirm("Put this scene back so it can be picked again?"))savePulled(selectedBook.id,pulled.filter(y=>y.id!==x.id))}} style={{...ST.btn,flex:1,padding:"7px",fontSize:"11px",borderRadius:"7px",backgroundColor:"transparent",color:"#6b6660",border:"1px solid #e8e6e1"}}>Put back</button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {error&&<div style={{padding:"10px 14px",backgroundColor:"#fef0ec",border:"1px solid #f5c6cb",borderRadius:"6px",color:"#dc3545",fontSize:"12px",marginBottom:"16px",fontFamily:"'DM Sans', sans-serif"}}>{error}</div>}
 
